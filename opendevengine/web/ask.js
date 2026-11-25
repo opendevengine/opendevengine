@@ -211,6 +211,55 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     const handlers = {
       onCitation: (citation, trigger) => cite(citation, token, trigger),
       onViewPlan: planId => { const p = plans.find(x => x.id === planId); location.hash = `#/plans/${enc(planId)}${p?.latest ? `/${enc(p.latest)}` : ''}`; },
+      onEditPrompt: planId => {
+        if (token !== epoch || inlineEditing) return;
+        if (draft || planDraft || pending || sendAttempt?.conversation === id || activeRuns().length) {
+          say('Finish or resolve the current message before editing the prompt.');
+          return;
+        }
+        const p = plans.find(x => x.id === planId);
+        if (!p?.prompt || !p.latest || stale?.planId === p.id) return;
+        const original = [p.prompt.goal, ...p.prompt.requirements.map(r => `- ${r}`)].join('\n\n');
+        const target = {plan_id:p.id, version_id:p.latest};
+        inlineEditing = true;
+        inlineHost.hidden = false;
+        inlineHost.classList.add('prompt-document-editor');
+        composer.root.hidden = true;
+        const heading = el('h3', 'Edit implementation prompt');
+        const note = el('p', `Based on v${p.version}. Saving asks the AI to reconcile the execution plan with your edited prompt. Review the new version before starting.`);
+        const area = el('textarea');
+        area.setAttribute('aria-label', 'Implementation prompt');
+        area.value = original;
+        area.addEventListener('input', () => { planDraft=true; draft=true; });
+        const actions = el('div'); actions.className='plan-card-actions';
+        inlineHost.replaceChildren(heading,note,area,actions);
+        const close = () => {
+          inlineEditing=false; planDraft=false; draft=false;
+          inlineHost.hidden=true; inlineHost.classList.remove('prompt-document-editor');
+          inlineHost.replaceChildren(); composer.root.hidden=false; draw(); composer.focus();
+        };
+        button(actions,'Save prompt',async()=>{
+          if (pending) return;
+          const value=area.value.trim();
+          if (!value) throw new Error('Enter an implementation prompt.');
+          if (new TextEncoder().encode(value).length>16000) throw new Error('Prompt is too long. Shorten it to save.');
+          if(value===original.trim()){close();return;}
+          area.disabled=true;
+          try { await send(value,'refine',target); }
+          catch(error) {
+            if(error.code==='plan_version_changed') throw new Error('A newer prompt version exists. Your edits are still here. Copy them if needed, then discard and reload the latest version.');
+            throw error;
+          } finally { area.disabled=false; }
+        }).className='btn btn-primary';
+        button(actions,'Discard prompt edits',async()=>{
+          if(pending || sendAttempt?.conversation===id) throw new Error('Resolve the pending request before discarding the prompt.');
+          if(planDraft && !window.confirm('Discard unsaved prompt edits?'))return;
+          close();
+          await load();
+          composerHandle?.focus();
+        }).className='btn';
+        draw();area.focus();
+      },
       onRefinePrompt: planId => {
         if (token !== epoch || inlineEditing || pending || activeRuns().length) return;
         const eligible = plans.filter(p => p.prompt && p.latest && stale?.planId !== p.id);
@@ -261,14 +310,14 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           if (section) { section.setAttribute('open', ''); section.querySelector('summary')?.focus(); }
           return;
         }
-        if (!p?.ready || stale?.planId === planId || token !== epoch) return;
+        if (!p?.ready || stale?.planId === planId || token !== epoch || pending || activeRuns().length) return;
         try {
-          if (inlineEditing || draft || planDraft) throw new Error('Save edits before starting.');
+          if (inlineEditing || draft || planDraft || pending || activeRuns().length) throw new Error('Save edits before starting.');
           const fresh = await request(`/api/plans/${enc(planId)}${p.latest ? `?version_id=${enc(p.latest)}` : ''}`);
           if (token !== epoch) return;
           const v = fresh.version;
           if (v.readiness?.state !== 'ready') throw new Error('Readiness changed. Open the plan and review what needs fixing.');
-          if (p.latest && v.id !== p.latest) throw new Error('Plan version changed. Reload the conversation before starting.');
+          if (p.latest && (v.id !== p.latest || (fresh.latest_version_id && fresh.latest_version_id!==v.id))) throw new Error('Plan version changed. Reload the conversation before starting.');
           if (!v.id || !v.content_hash) throw new Error('Plan details unavailable. Open the saved plan and try again.');
           if (!launchKeys.has(v.id)) {
             let key; try { key = window.sessionStorage?.getItem(`ask-launch-${v.id}`); } catch {}
@@ -277,7 +326,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           }
           const launch = async (acknowledged_base) => {
             if (token !== epoch) return;
-            if (inlineEditing || draft || planDraft) throw new Error('Save edits before starting.');
+            if (inlineEditing || draft || planDraft || pending || activeRuns().length) throw new Error('Save edits before starting.');
             const result = await request('/api/sessions', 'POST', {plan_version_id:v.id, content_hash:v.content_hash, idempotency_key:launchKeys.get(v.id), ...(acknowledged_base ? {acknowledged_base} : {})});
             if (!result.session_id) throw new Error('Session outcome unknown. Retry Start session to reconcile.');
             launchKeys.delete(v.id); try { window.sessionStorage?.removeItem(`ask-launch-${v.id}`); } catch {}
@@ -339,8 +388,8 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       rememberRepositories(c.repository_ids);
       draw();
     }
-    async function send(content, intent) {
-      if (inlineEditing) throw new Error('Save or discard plan edits before sending.');
+    async function send(content, intent, refinementTarget = null) {
+      if (inlineEditing && !(intent==='refine' && refinementTarget)) throw new Error('Save or discard plan edits before sending.');
       // A skipped send must throw: the composer treats a normal return as sent and clears the text.
       if(pending)throw new Error('Still sending the previous question.');
       if(token!==epoch || !content.trim())return;
@@ -348,6 +397,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       if(intent==='auto' && sendAttempt?.conversation===id
           && sendAttempt.content===content) {
         intent=sendAttempt.intent;
+        refinementTarget=sendAttempt.refinement_target ?? null;
       }
       if (!(c.repository_ids || []).length) {
         const r = await request('/api/route', 'POST', {prompt: content, conversation_id: id, pinned_repository_ids: []}); if (token !== epoch) return;
@@ -357,11 +407,12 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         if (status !== 'resolved' || !(r.selected_repository_ids || []).length) { pendingQuestion = {text: content, intent}; try { window.sessionStorage?.setItem(`ask-route-intent:${id}`, intent); } catch {} draw(); throw Object.assign(new Error(status === 'no_match' ? 'No repository matched. Choose repositories with +.' : 'Choose a repository to continue.'), {silent: true}); }
         await scopeTo(r.selected_repository_ids);
       }
-      if(sendAttempt && (sendAttempt.content!==content || sendAttempt.intent!==intent || sendAttempt.conversation!==id)) throw new Error('Resolve the uncertain request by retrying the same content and action before submitting another.');
-      sendAttempt ||= {conversation:id,content,intent,client_request_id:globalThis.crypto.randomUUID()}; persistAttempt(); pending=true;
+      const sameTarget = (a,b) => (a?.plan_id??null)===(b?.plan_id??null) && (a?.version_id??null)===(b?.version_id??null);
+      if(sendAttempt && (sendAttempt.content!==content || sendAttempt.intent!==intent || sendAttempt.conversation!==id || !sameTarget(sendAttempt.refinement_target,refinementTarget))) throw new Error('Resolve the uncertain request by retrying the same content and action before submitting another.');
+      sendAttempt ||= {conversation:id,content,intent,client_request_id:globalThis.crypto.randomUUID(),...(refinementTarget?{refinement_target:refinementTarget}:{})}; persistAttempt(); pending=true;
       renderPending();
       try {
-        await request(`/api/conversations/${enc(id)}/messages`,'POST',{content,intent,client_request_id:sendAttempt.client_request_id});
+        await request(`/api/conversations/${enc(id)}/messages`,'POST',{content,intent,client_request_id:sendAttempt.client_request_id,...(refinementTarget?{refinement_target:refinementTarget}:{})});
       } catch(error) {
         if(error.status>=400 && error.status<500){sendAttempt=null;persistAttempt();renderPending();}
         throw error;
@@ -371,7 +422,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       // unless the user has since left the conversation (leaving discards drafts).
       const typed=token!==epoch || composer.value.trim()===content?'':composer.value;
       try{if(typed.trim())window.sessionStorage?.setItem(`ask-draft:${id}`,typed);else window.sessionStorage?.removeItem(`ask-draft:${id}`);}catch{}
-      if(token===epoch){draft=Boolean(typed.trim());say('');await load();}await refreshHistory();
+      if(token===epoch){draft=Boolean(typed.trim());planDraft=false;say('');await load();}await refreshHistory();
     }
     const activeRuns = () => (c.runs || []).filter(r=>['queued','running'].includes(r.state));
     const composer = createComposer({request, draftKey: `ask-draft:${id}`, label: 'Question or planning request',
@@ -443,7 +494,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     const missing = [['answer', 'ask', 'answering questions'], ['plan', 'planning', 'planning']]
       .filter(([, role]) => settings?.roles?.[role]?.status === 'unassigned');
     const unavailable = missing.map(([intent]) => intent);
-    const required = pendingIntent === 'auto' ? 'answer' : pendingIntent;
+    const required = pendingIntent === 'auto' ? 'answer' : pendingIntent === 'refine' ? 'plan' : pendingIntent;
     if (unavailable.includes(required)) unavailable.push('auto');
     composer.setUnavailable(unavailable, {
       message: `No model is set for ${missing.map(([, , words]) => words).join(' or ')}.`,

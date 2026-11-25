@@ -547,6 +547,52 @@ class AskTests(unittest.TestCase):
         self.assertEqual(self.service.get_run(run['id'])['state'],'cancelled')
         self.assertEqual(self.plans.get(plan['id'])['version']['version'],1)
 
+    def test_explicit_prompt_edit_targets_exact_plan_without_classifier(self):
+        first=self._refinement_fixture()
+        other=self._refinement_fixture()
+        parent=first['version']
+        target={'plan_id':first['id'],'version_id':parent['id']}
+        edited='Revised goal\n\n- Use exponential backoff'
+        self.transport.output={'edits':[{'section':'goal','op':'replace','value':'Revised goal'},{'section':'requirements','op':'append','value':'Use exponential backoff'}]}
+        run=self.service.send(self.conv,edited,'direct-edit',intent='refine',refinement_target=target)
+        self.work()
+        self.assertEqual(self.service.get_run(run['id'])['state'],'completed')
+        self.assertEqual(self.transport.calls,1)
+        latest=self.plans.get(first['id'])['version']
+        self.assertEqual(latest['parent_version_id'],parent['id'])
+        self.assertEqual(latest['content']['goal'],'Revised goal')
+        self.assertEqual(latest['content']['publication'],parent['content']['publication'])
+        self.assertEqual(latest['content']['execution_context'],parent['content']['execution_context'])
+        self.assertEqual(self.plans.get(other['id'])['version']['id'],other['version']['id'])
+        self.assertEqual(self.service.send(self.conv,edited,'direct-edit',intent='refine',refinement_target=target)['id'],run['id'])
+        with self.assertRaises(Exception) as conflict:
+            self.service.send(self.conv,edited,'direct-edit',intent='refine',refinement_target={'plan_id':other['id'],'version_id':other['version']['id']})
+        self.assertEqual(getattr(conflict.exception,'code',None),'idempotency_conflict')
+
+    def test_explicit_prompt_edit_rejects_stale_parent_before_queueing(self):
+        plan=self._refinement_fixture()
+        parent=plan['version']
+        content=copy.deepcopy(parent['content']); content['goal']='Newer manual edit'
+        self.plans.save_version(plan['id'],content,parent['id'])
+        with self.assertRaises(Exception) as conflict:
+            self.service.send(self.conv,'Stale edit','stale-direct',intent='refine',refinement_target={'plan_id':plan['id'],'version_id':parent['id']})
+        self.assertEqual(getattr(conflict.exception,'code',None),'plan_version_changed')
+        self.assertEqual(self.transport.calls,0)
+        self.assertEqual(len(self.service.get(self.conv)['runs']),0)
+        self.assertEqual(self.plans.get(plan['id'])['version']['content']['goal'],'Newer manual edit')
+
+    def test_explicit_prompt_edit_rejects_missing_or_unowned_target(self):
+        plan=self._refinement_fixture()
+        with self.assertRaises(ValueError):
+            self.service.send(self.conv,'Edit','missing-target',intent='refine')
+        with self.assertRaises(ValueError):
+            self.service.send(self.conv,'Edit','wrong-intent',intent='auto',refinement_target={'plan_id':plan['id'],'version_id':plan['version']['id']})
+        other=self.service.create(repository_ids=[self.repo])
+        with self.assertRaises(Exception) as conflict:
+            self.service.send(other['id'],'Edit','wrong-conversation',intent='refine',refinement_target={'plan_id':plan['id'],'version_id':plan['version']['id']})
+        self.assertEqual(getattr(conflict.exception,'code',None),'plan_version_changed')
+        self.assertEqual(self.transport.calls,0)
+
     def test_runs_report_their_intent(self):
         self.service.send(self.conv,'Plan retries','plan-intent',intent='plan')
         runs=self.service.get(self.conv)['runs']

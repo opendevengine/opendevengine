@@ -1609,3 +1609,13 @@ dialog, dialog.modal { border-color: color-mix(in srgb, var(--line) 78%, var(--a
 .plan-editor :is(textarea,select) { font: inherit; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--text); }
 .plan-editor button { font: inherit; padding: 6px 10px; background: var(--raised); border: 1px solid var(--line); color: var(--text); border-radius: 8px; cursor: pointer; }
 .plan-editor button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* Single-document prompt editing */
+.prompt-document-editor { display: grid; gap: 12px; width: min(100%, 760px); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-sizing: border-box; }
+.prompt-document-editor[hidden] { display: none; }
+.prompt-document-editor h3 { font-size: 15px; margin: 0; }
+.prompt-document-editor p { font-size: 13px; color: var(--muted); margin: 0; }
+.prompt-document-editor textarea { width: 100%; box-sizing: border-box; min-height: 20rem; height: min(45vh, 32rem); padding: 14px; background: var(--page); color: var(--text); border: 1px solid var(--line); border-radius: 8px; font: inherit; line-height: 1.6; resize: vertical; }
+.prompt-document-editor textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.prompt-document-editor .plan-card-actions { flex-wrap: wrap; }
+@media (max-width: 600px) { .prompt-document-editor { padding: 12px; } .prompt-document-editor textarea { min-height: 14rem; } }

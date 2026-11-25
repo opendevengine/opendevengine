@@ -100,3 +100,44 @@ test('normal conversation presents a readable prompt and refines through one com
   assert.match(visibleText(ui.panel),/Describe the changes you want/);
   assert.equal(b.document.activeElement,ui.panel.querySelector('.composer-v2 textarea'));
 }));
+
+
+test('Edit prompt shows a single document and queues a pinned refinement', async()=>exercise(async({seed,hash,b,ui,call,button,editor})=>{
+  button('Edit prompt').click();await settle();
+  assert.equal(b.window.location.hash,hash);
+  assert.equal(editor().hidden,false);
+  assert.equal(editor().querySelectorAll('textarea').length,1);
+  assert.equal(ui.panel.querySelector('.composer-v2').hidden,true);
+  const field=editor().querySelector('textarea');
+  assert.match(field.value,/Bound delivery retries/);
+  assert.match(field.value,/Preserve mail/);
+  assert.equal(button('Start session').disabled,true);
+  const edited='Bound delivery retries\n\n- Preserve mail\n- Add backoff';
+  input(field,edited);
+  button('Save prompt').click();await settle(30);
+  const conversation=call(`/api/conversations/${seed.conversation.id}`).body;
+  assert.equal(conversation.runs.length,1);
+  assert.equal(conversation.runs[0].intent,'refine');
+  assert.equal(conversation.messages.find(m=>m.role==='user').content,edited);
+  assert.equal(call(`/api/plans/${seed.plan.id}`).body.version.id,seed.plan.version.id);
+  assert.equal(b.window.location.hash,hash);
+  assert.equal(editor().hidden,true);
+  assert.equal(button('Start session').disabled,true);
+  call(`/api/answer-runs/${conversation.runs[0].id}/cancel`,'POST',{});
+}));
+
+test('Edit prompt preserves text when the version changed, and can discard safely', async()=>exercise(async({seed,hash,b,ui,call,button,editor})=>{
+  button('Edit prompt').click();await settle();
+  const field=editor().querySelector('textarea');
+  input(field,'Unsaved prompt edits');
+  const newer=structuredClone(seed.plan.version.content);newer.goal='Newer saved goal';
+  assert.equal(call(`/api/plans/${seed.plan.id}/versions`,'POST',{content:newer,parent_version_id:seed.plan.version.id}).status,201);
+  button('Save prompt').click();await settle(30);
+  assert.equal(field.value,'Unsaved prompt edits');
+  assert.equal(editor().hidden,false);
+  assert.equal(call(`/api/conversations/${seed.conversation.id}`).body.runs.length,0);
+  button('Discard prompt edits').click();await settle();
+  assert.equal(editor().hidden,true);
+  assert.equal(b.window.location.hash,hash);
+  assert.match(visibleText(ui.panel),/Newer saved goal/);
+}));

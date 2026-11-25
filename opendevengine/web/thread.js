@@ -150,6 +150,10 @@ function planCard(plan, view, handlers) {
   const promptFirst = Boolean(plan.prompt && handlers.onRefinePrompt);
   const advanced = promptFirst ? el("details", undefined, "prompt-advanced") : actions;
   if (promptFirst) {
+    if (handlers.onEditPrompt && plan.latest) {
+      const edit = button(actions, "Edit prompt", () => handlers.onEditPrompt(plan.id));
+      edit.disabled = Boolean(view.editingPlan || view.editDisabled || view.staleScopeSincePlan?.planId === plan.id);
+    }
     const refine = button(actions, "Refine prompt", () => handlers.onRefinePrompt(plan.id));
     refine.disabled = Boolean(view.editingPlan || view.editDisabled || view.staleScopeSincePlan?.planId === plan.id || view.plans.filter(p => p.prompt && p.latest && view.staleScopeSincePlan?.planId !== p.id).length !== 1);
     advanced.append(el("summary", "Details & history"));
@@ -163,9 +167,9 @@ function planCard(plan, view, handlers) {
     if (control.disabled) return;
     control.disabled = true;
     try { await handlers.onStartSession(plan.id); }
-    finally { control.disabled = !plan.ready || Boolean(view.editingPlan) || view.staleScopeSincePlan?.planId === plan.id; }
+    finally { control.disabled = !plan.ready || Boolean(view.editingPlan || view.editDisabled) || view.staleScopeSincePlan?.planId === plan.id; }
   }, { variant: "primary" });
-  start.disabled = !plan.ready || Boolean(view.editingPlan) || view.staleScopeSincePlan?.planId === plan.id;
+  start.disabled = !plan.ready || Boolean(view.editingPlan || view.editDisabled) || view.staleScopeSincePlan?.planId === plan.id;
   if (!plan.ready && plan.reason) start.setAttribute("title", plan.reason);
   card.append(actions);
   if (promptFirst) card.append(advanced);
