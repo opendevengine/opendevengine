@@ -13,6 +13,7 @@ const ERROR_WORDS = {
   role_unassigned: "no model is set for answering questions",
   source_unavailable: "the repository source is no longer available",
   cancelled: "it was cancelled",
+  plan_version_changed: "the saved plan changed. Review its latest version and send a new request",
 };
 const DONE = new Set(["complete", "completed", "failed", "cancelled"]);
 
@@ -63,7 +64,8 @@ function assistant(message, view, handlers) {
   } else if (message.state === "failed") {
     const run = view.runs.find((item) => item.assistant_message_id === message.id);
     const intent = run?.resolved_intent ?? run?.intent;
-    const failed = intent === "plan" ? "Couldn't make the plan"
+    const failed = intent === "refine" ? "Couldn't refine the plan"
+      : intent === "plan" ? "Couldn't make the plan"
       : intent === "auto" ? "Couldn't process the request"
       : "Couldn't answer";
     box.append(el("p", `${failed}: ${errorWords(message.error_code ?? run?.error_code)}.`, "msg-error"));
