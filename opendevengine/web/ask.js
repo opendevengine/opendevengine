@@ -171,7 +171,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         const full = await request(`/api/plans/${enc(p.id)}`);
         if (token !== epoch) return base;
         const v = full.version;
-        return {...base, version: v.version, steps: v.content?.steps?.length ?? 0, ready: v.readiness?.state === 'ready',
+        return {...base, latest: v.id || base.latest, created_at: v.created_at ?? base.created_at, version: v.version, steps: v.content?.steps?.length ?? 0, ready: v.readiness?.state === 'ready',
           reason: v.readiness?.state === 'ready' ? '' : (v.readiness?.blocking_reasons || []).join(', ') || v.readiness?.state || ''};
       } catch { return base; }
     }));
@@ -195,11 +195,43 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     const more = button(body, 'Load more saved messages', async () => { const page = await request(`/api/conversations/${enc(id)}/messages?cursor=${enc(cursor)}`); if(token!==epoch)return; c.messages = [...page.items, ...c.messages]; cursor = page.next_cursor; more.hidden = !cursor; draw(); }); more.hidden = !cursor;
     const threadHost = el('div'); threadHost.className = 'chat-thread'; body.append(threadHost);
     let routing = null, plans = [], stale = staleScope.get(id) || null;
+    let inlineEditing = false;
+    const inlineHost = el('section');
+    inlineHost.className = 'inline-plan-editor';
+    inlineHost.setAttribute('aria-label', 'Edit saved plan in conversation');
+    inlineHost.hidden = true;
     const events = scopeEvents.get(id) || [];
     const handlers = {
       onCitation: (citation, trigger) => cite(citation, token, trigger),
       onViewPlan: planId => { const p = plans.find(x => x.id === planId); location.hash = `#/plans/${enc(planId)}${p?.latest ? `/${enc(p.latest)}` : ''}`; },
+      onEditPlan: async planId => {
+        if (token !== epoch || inlineEditing) return;
+        if (draft || planDraft || pending || sendAttempt?.conversation === id || activeRuns().length) {
+          say('Finish or resolve the current message before editing a saved plan.');
+          return;
+        }
+        const p = plans.find(x => x.id === planId);
+        if (!p?.latest) return;
+        inlineEditing = true;
+        inlineHost.hidden = false;
+        inlineHost.replaceChildren(el('p', 'Loading saved plan…'));
+        composer.root.hidden = true;
+        draw();
+        try {
+          await plan(planId, p.latest, token, inlineHost);
+          if (token === epoch) inlineHost.querySelector('textarea')?.focus();
+        } catch (error) {
+          if (token !== epoch) return;
+          inlineEditing = false;
+          inlineHost.hidden = true;
+          inlineHost.replaceChildren();
+          composer.root.hidden = false;
+          planEditor = null; planStart = null; planNotice = null;
+          draw(); say(error);
+        }
+      },
       onStartSession: async (planId, {fix = false} = {}) => {
+        if (inlineEditing) { say('Save or discard plan edits before starting a session.'); return; }
         const p = plans.find(x => x.id === planId);
         if (fix) {
           if (!guard()) return;
@@ -214,7 +246,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         }
         if (!p?.ready || stale?.planId === planId || token !== epoch) return;
         try {
-          if (draft || planDraft) throw new Error('Save edits before starting.');
+          if (inlineEditing || draft || planDraft) throw new Error('Save edits before starting.');
           const fresh = await request(`/api/plans/${enc(planId)}${p.latest ? `?version_id=${enc(p.latest)}` : ''}`);
           if (token !== epoch) return;
           const v = fresh.version;
@@ -228,7 +260,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           }
           const launch = async (acknowledged_base) => {
             if (token !== epoch) return;
-            if (draft || planDraft) throw new Error('Save edits before starting.');
+            if (inlineEditing || draft || planDraft) throw new Error('Save edits before starting.');
             const result = await request('/api/sessions', 'POST', {plan_version_id:v.id, content_hash:v.content_hash, idempotency_key:launchKeys.get(v.id), ...(acknowledged_base ? {acknowledged_base} : {})});
             if (!result.session_id) throw new Error('Session outcome unknown. Retry Start session to reconcile.');
             launchKeys.delete(v.id); try { window.sessionStorage?.removeItem(`ask-launch-${v.id}`); } catch {}
@@ -248,8 +280,8 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           }
         } catch (error) { if (token === epoch) say(`Couldn't start session: ${String(error.message || error).replaceAll('_', ' ')}. Retry Start session or open the plan to review its settings.`); }
       },
-      onRegenerate: () => { if (composer.value.trim()) return composer.submit('plan'); say('Describe the change, then choose Regenerate to make a new version with the current repositories.'); composer.focus(); },
-      onRetry: async runId => { try { await request(`/api/answer-runs/${enc(runId)}/retry`, 'POST', {}); if (token === epoch) { await load(); composerHandle?.focus(); } } catch (error) { if (token === epoch) say(error); } },
+      onRegenerate: () => { if (inlineEditing) return; if (composer.value.trim()) return composer.submit('plan'); say('Describe the change, then choose Regenerate to make a new version with the current repositories.'); composer.focus(); },
+      onRetry: async runId => { if (inlineEditing) { say('Save or discard plan edits before retrying.'); return; } try { await request(`/api/answer-runs/${enc(runId)}/retry`, 'POST', {}); if (token === epoch) { await load(); composerHandle?.focus(); } } catch (error) { if (token === epoch) say(error); } },
       onPickRoute: async repositoryId => {
         const keep = {routing, pendingQuestion};
         try {
@@ -262,7 +294,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       },
       onChooseRepos: () => [...composer.root.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Add repositories')?.click(),
     };
-    const draw = () => renderThread(threadHost, {now: Date.now(), messages: c.messages || [], runs: c.runs || [], plans, routing, scopeEvents: events, staleScopeSincePlan: stale}, handlers);
+    const draw = () => renderThread(threadHost, {now: Date.now(), messages: c.messages || [], runs: c.runs || [], plans, routing, scopeEvents: events, staleScopeSincePlan: stale, editingPlan: inlineEditing, editDisabled: pending || activeRuns().length > 0}, handlers);
     let pendingQuestion = null;
     // Sends the question that waited for repositories as it reads now: edited text wins, cleared text sends nothing.
     async function resumePending() {
@@ -275,6 +307,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       if (composer.value.trim() === text) composer.setValue('');
     }
     async function scopeTo(ids) {
+      if (inlineEditing) throw new Error('Save or discard plan edits before changing repositories.');
       const {updated, base} = await updateScope(c, ids); if (token !== epoch) return;
       const before = new Map((await repoNames(base, token)).map(chip => [chip.id, chip.name])); if (token !== epoch) return;
       Object.assign(c, {scope_revision: updated.scope_revision, repository_ids: updated.repository_ids});
@@ -290,6 +323,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       draw();
     }
     async function send(content, intent) {
+      if (inlineEditing) throw new Error('Save or discard plan edits before sending.');
       // A skipped send must throw: the composer treats a normal return as sent and clears the text.
       if(pending)throw new Error('Still sending the previous question.');
       if(token!==epoch || !content.trim())return;
@@ -357,7 +391,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       if (token === epoch) composerGate?.();
     }, () => {});
     if (composer.value.trim()) draft = true;
-    body.append(composer.root);
+    body.append(composer.root, inlineHost);
     composerHandle = composer;
     draw();
     enrichPlans(c, token).then(list => { if (token !== epoch) return; plans = list; draw(); });
@@ -425,11 +459,14 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     if (roles) gate(roles);
     else request('/api/settings/model-roles').then(settings => { if (!roles) gate(settings); }, () => {});
   }
-  async function plan(id, versionId, token) {
+  async function plan(id, versionId, token, inlineHost = null) {
     const p = await request(`/api/plans/${enc(id)}${versionId ? `?version_id=${enc(versionId)}` : ''}`); if(token!==epoch)return;
     planDraft=false;
     const editor=el('section');editor.className='plan-editor';
     const v=p.version, c=v.content;
+    if (inlineHost && (p.conversation_id !== current?.id || p.latest_version_id !== v.id || v.id !== versionId || !c)) {
+      throw new Error('The saved plan changed or is unavailable. Reload the conversation and review its latest version.');
+    }
     await repoNames((c?.repositories || []).map(r=>r.repository_id), token); if(token!==epoch)return;
     const nameFor=repository=>knownNames.get(repository) || repository;
     const doc=renderPlanDocument(v,{nameFor,onCitation:(citation,trigger)=>cite(citation,token,trigger)});
@@ -439,7 +476,9 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     editor.replaceChildren(el('h3',`Edit plan · version ${v.version}`),el('p','Saving creates a new version. This version never changes.'),info);
     info.append(el('p',`Version ${v.id} · SHA256 ${v.content_hash}`));
     planEditor=editor;
-    if(sidePanel){
+    if(inlineHost){
+      inlineHost.replaceChildren(doc,editor);
+    }else if(sidePanel){
       const actions=el('div');actions.className='plan-doc-actions';
       button(actions,'Edit plan',()=>sidePanel.openTab({id:`plan:${id}`,title:`Edit · ${p.title}`,render:host=>host.append(editor),canClose:()=>{if(!guard())return false;discardDraft();return true;}}));
       if(p.conversation_id)link(actions,'Back to conversation',`#/ask/${enc(p.conversation_id)}`);
@@ -496,8 +535,9 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       button(group,`Add ${key==='open_questions'?'question':key==='steps'?'step':'validation'}`,()=>{edited[key].push(key==='steps'?{title:'',description:'',paths:[],citation_ids:[]}:key==='validation'?{command:'',expected:'',source:'proposed',citation_ids:[],approved:false}:{id:globalThis.crypto.randomUUID(),text:'',blocking:true,answer:null});markPlanDirty();renderRows();});
     }
     editor.append(el('h4','Findings'),el('pre',c.findings.map(f=>f.text).join('\n')));
-    button(editor,'Save immutable version',async()=>{readers.forEach(read=>read());const controls=editor.querySelectorAll('textarea, input, select');controls.forEach(n=>n.disabled=true);let saved;try{saved=await request(`/api/plans/${enc(id)}/versions`,'POST',{content:edited,parent_version_id:v.id});}finally{controls.forEach(n=>n.disabled=false);}if(token!==epoch)return;draft=false;planDraft=false;location.hash=`#/plans/${enc(id)}/${enc(saved.version.id)}`;});
-    button(editor,'Discard plan edits',()=>{if(!window.confirm('Discard unsaved plan edits and reload the saved version?'))return;draft=false;planDraft=false;return load();});
+    let savingPlan=false;
+    button(editor,'Save immutable version',async()=>{readers.forEach(read=>read());savingPlan=true;const controls=editor.querySelectorAll('textarea, input, select');controls.forEach(n=>n.disabled=true);let saved;try{saved=await request(`/api/plans/${enc(id)}/versions`,'POST',{content:edited,parent_version_id:v.id});}finally{savingPlan=false;controls.forEach(n=>n.disabled=false);}if(token!==epoch)return;draft=false;planDraft=false;if(inlineHost){say('Plan version saved.');await load();composerHandle?.focus();}else location.hash=`#/plans/${enc(id)}/${enc(saved.version.id)}`;});
+    button(editor,'Discard plan edits',()=>{if(savingPlan)throw new Error('Wait for the save request to finish.');if(!window.confirm('Discard unsaved plan edits and reload the saved version?'))return;draft=false;planDraft=false;return load();});
     const exportDisplay=el('section');editor.append(exportDisplay);
     button(editor,'Export this saved version',async()=>{const result=await request(`/api/plans/${enc(id)}/export?version_id=${enc(v.id)}`);if(token!==epoch)return;if(result.content_hash!==v.content_hash || result.plan_version_id!==v.id)throw new Error('Export version/hash mismatch.');exportDisplay.replaceChildren(el('p',`Export ${result.plan_version_id} · ${result.content_hash}`),el('pre',result.markdown));});
     const start=button(impl,'Start session',async()=>{
@@ -523,6 +563,8 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     });
     planStart=start; start.dataset.ready=String(v.readiness.state==='ready'); start.dataset.evidence=String(profileEvidenceReady); start.disabled=v.readiness.state!=='ready'||!profileEvidenceReady;start.title=v.readiness.blocking_reasons.join(', ');
     const reasons=el('p',`Start session: ${v.readiness.state==='ready'?'server readiness ready':v.readiness.blocking_reasons.join(', ') || v.readiness.state}`);planNotice=reasons; reasons.id='ask-launch-reasons';impl.append(reasons);editor.append(impl);start.setAttribute('aria-describedby',reasons.id);
+    // Inline editing never launches a session. Use the refreshed card after saving.
+    if(inlineHost){start.remove();planStart=null;}
   }
   async function load() {
     clearTimeout(timer); const token=++epoch; sourceEpoch++; current=null; planEditor=null; planStart=null; planNotice=null; sidePanel?.close({force:true});
