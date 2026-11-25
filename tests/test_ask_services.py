@@ -381,6 +381,47 @@ class AskTests(unittest.TestCase):
         self.assertEqual(self.transport.calls,2)
         self.assertEqual(len(self.plans.list_plans(self.conv)['items']),1)
 
+    def test_auto_classifier_receives_same_scope_history(self):
+        first=self.service.send(self.conv,'confirmation','history-first')
+        self.work()
+        self.assertEqual(self.service.get_run(first['id'])['state'],'completed')
+        self.transport.output={'intent':'clarify'}
+        run=self.service.send(self.conv,'Can you change that?','history-next',intent='auto')
+        self.work()
+        self.assertEqual(self.service.get_run(run['id'])['state'],'completed')
+        body=json.loads(self.transport.requests[-1].body)
+        payload=json.loads(body['messages'][1]['content'])
+        self.assertEqual(payload['request'],'Can you change that?')
+        self.assertEqual(payload['prior_conversation'],[
+            {'role':'user','content':'confirmation'},
+            {'role':'assistant','content':'The worker sends confirmation mail.'}])
+
+    def test_auto_classifier_excludes_previous_scope_revision(self):
+        first=self.service.send(self.conv,'confirmation','old-scope')
+        self.work()
+        self.assertEqual(self.service.get_run(first['id'])['state'],'completed')
+        self.service.update_scope(self.conv,[self.repo],1)
+        self.transport.output={'intent':'clarify'}
+        run=self.service.send(self.conv,'Help','new-scope',intent='auto')
+        self.work()
+        self.assertEqual(self.service.get_run(run['id'])['state'],'completed')
+        body=json.loads(self.transport.requests[-1].body)
+        payload=json.loads(body['messages'][1]['content'])
+        self.assertEqual(payload['prior_conversation'],[])
+
+    def test_auto_classifier_excludes_unavailable_history_citations(self):
+        first=self.service.send(self.conv,'confirmation','old-citation')
+        self.work()
+        self.assertEqual(self.service.get_run(first['id'])['state'],'completed')
+        self.transport.output={'intent':'clarify'}
+        with patch('opendevengine.ask.conversations.citation',side_effect=ValueError('Unavailable source')):
+            run=self.service.send(self.conv,'Help','new-citation',intent='auto')
+            self.work()
+        self.assertEqual(self.service.get_run(run['id'])['state'],'completed')
+        body=json.loads(self.transport.requests[-1].body)
+        payload=json.loads(body['messages'][1]['content'])
+        self.assertEqual(payload['prior_conversation'],[{'role':'user','content':'confirmation'}])
+
     def test_runs_report_their_intent(self):
         self.service.send(self.conv,'Plan retries','plan-intent',intent='plan')
         runs=self.service.get(self.conv)['runs']
