@@ -1586,3 +1586,26 @@ dialog, dialog.modal { border-color: color-mix(in srgb, var(--line) 78%, var(--a
 .session-purge-action { min-height: 44px; min-width: 44px; }
 .session-purge-action:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .session-purge-status { white-space: normal; }
+
+/* Prompt-first Ask conversation */
+.ask-markdown { min-width: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.ask-markdown p { margin: 0; white-space: pre-wrap; }
+.ask-markdown > * + * { margin-top: 10px; }
+.ask-markdown li { margin-block: 4px; }
+.ask-markdown pre { padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); overflow-x: auto; white-space: pre; }
+.prompt-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; align-items: start; }
+.prompt-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+.prompt-version { font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.prompt-card-body { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.prompt-card-body > ul { margin: 10px 0 0; padding-left: 1.2rem; }
+.prompt-card-body > ul > li { margin-block: 4px; }
+.prompt-card-actions, .prompt-card .plan-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.prompt-advanced { border-top: 1px solid var(--line); padding-top: 10px; }
+.prompt-advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.prompt-advanced button { margin: 8px 8px 0 0; }
+.prompt-clarification { border-left: 2px solid var(--accent); padding-left: 12px; font-size: 13px; }
+.prompt-card .plan-card-reason { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.inline-plan-editor { width: min(100%, 760px); margin: 0 auto; padding: 16px; box-sizing: border-box; }
+.plan-editor :is(textarea,select) { font: inherit; padding: 8px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--text); }
+.plan-editor button { font: inherit; padding: 6px 10px; background: var(--raised); border: 1px solid var(--line); color: var(--text); border-radius: 8px; cursor: pointer; }
+.plan-editor button:disabled { opacity: .5; cursor: not-allowed; }

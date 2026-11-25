@@ -171,7 +171,14 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         const full = await request(`/api/plans/${enc(p.id)}`);
         if (token !== epoch) return base;
         const v = full.version;
-        return {...base, latest: v.id || base.latest, created_at: v.created_at ?? base.created_at, version: v.version, steps: v.content?.steps?.length ?? 0, ready: v.readiness?.state === 'ready',
+        // Show the actual saved goal and requirements, not the truncated catalog title.
+        const content = v.content;
+        const prompt = typeof content?.goal === 'string' ? {
+          goal: content.goal,
+          requirements: Array.isArray(content.requirements) ? content.requirements : [],
+          questions: (content.open_questions || []).filter(q => q.blocking && !q.answer).map(q => q.text),
+        } : null;
+        return {...base, prompt, latest: v.id || base.latest, created_at: v.created_at ?? base.created_at, version: v.version, steps: v.content?.steps?.length ?? 0, ready: v.readiness?.state === 'ready',
           reason: v.readiness?.state === 'ready' ? '' : (v.readiness?.blocking_reasons || []).join(', ') || v.readiness?.state || ''};
       } catch { return base; }
     }));
@@ -204,6 +211,16 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     const handlers = {
       onCitation: (citation, trigger) => cite(citation, token, trigger),
       onViewPlan: planId => { const p = plans.find(x => x.id === planId); location.hash = `#/plans/${enc(planId)}${p?.latest ? `/${enc(p.latest)}` : ''}`; },
+      onRefinePrompt: planId => {
+        if (token !== epoch || inlineEditing || pending || activeRuns().length) return;
+        const eligible = plans.filter(p => p.prompt && p.latest && stale?.planId !== p.id);
+        if (eligible.length !== 1 || eligible[0].id !== planId) {
+          say('More than one saved task may match. Open the intended version under Details & history.');
+          return;
+        }
+        say('Describe the changes you want in the message box. The assistant will update the saved plan.');
+        composer.focus();
+      },
       onEditPlan: async planId => {
         if (token !== epoch || inlineEditing) return;
         if (draft || planDraft || pending || sendAttempt?.conversation === id || activeRuns().length) {

@@ -25,7 +25,10 @@ async function exercise(fn) {
     install(b);b.window.confirm=()=>true;
     const ui=await createAskPanel({host:b.document.getElementById('view-ask')});
     await settle(30);
-    const button=(name)=>ui.panel.querySelectorAll('button').find(n=>n.textContent===name);
+    const button=(name)=>{
+      if(name==='Advanced plan editor') ui.panel.querySelector('.prompt-advanced')?.setAttribute('open','');
+      return ui.panel.querySelectorAll('button').find(n=>n.textContent===name);
+    };
     const editor=()=>ui.panel.querySelector('.inline-plan-editor');
     const goal=()=>editor().querySelectorAll('label').find(n=>n.textContent.startsWith('goal')).querySelector('textarea');
     await fn({seed,hash,b,ui,call,button,editor,goal});
@@ -34,8 +37,8 @@ async function exercise(fn) {
 
 test('inline plan edits save an immutable version without leaving the conversation', async()=>exercise(async({seed,hash,b,ui,call,button,editor,goal})=>{
   assert.equal(editor().hidden,true);
-  assert.ok(button('Edit plan'));
-  button('Edit plan').click();await settle(30);
+  assert.ok(button('Advanced plan editor'));
+  button('Advanced plan editor').click();await settle(30);
   assert.equal(b.window.location.hash,hash);
   assert.equal(editor().hidden,false);
   assert.equal(goal().value,seed.plan.version.content.goal);
@@ -54,7 +57,7 @@ test('inline plan edits save an immutable version without leaving the conversati
 }));
 
 test('inline version conflict keeps edits and discard reloads the latest saved version', async()=>exercise(async({seed,hash,b,call,button,editor,goal})=>{
-  button('Edit plan').click();await settle(30);
+  button('Advanced plan editor').click();await settle(30);
   input(goal(),'Unsaved local edit');
   const external=structuredClone(seed.plan.version.content);
   external.goal='Other tab edit';
@@ -67,15 +70,33 @@ test('inline version conflict keeps edits and discard reloads the latest saved v
   button('Discard plan edits').click();await settle(30);
   assert.equal(b.window.location.hash,hash);
   assert.equal(editor().hidden,true);
-  button('Edit plan').click();await settle(30);
+  button('Advanced plan editor').click();await settle(30);
   assert.equal(goal().value,'Other tab edit');
 }));
 
 test('inline editing does not discard an unsent conversation draft', async()=>exercise(async({ui,button,editor})=>{
   const prompt=ui.panel.querySelector('.composer-v2 textarea');
   input(prompt,'Keep this unsent request');
-  button('Edit plan').click();await settle(30);
+  button('Advanced plan editor').click();await settle(30);
   assert.equal(editor().hidden,true);
   assert.equal(prompt.value,'Keep this unsent request');
   assert.match(visibleText(ui.panel),/Finish or resolve the current message/);
+}));
+
+
+test('normal conversation presents a readable prompt and refines through one composer', async()=>exercise(async({ui,b,button,editor})=>{
+  const card=ui.panel.querySelector('.prompt-card');
+  assert.ok(card);
+  assert.match(visibleText(card),/Implementation prompt/);
+  assert.match(visibleText(card),/Bound delivery retries/);
+  assert.match(visibleText(card),/Preserve mail/);
+  const advanced=card.querySelector('.prompt-advanced');
+  assert.ok(advanced);assert.equal(advanced.getAttribute('open'),null);
+  assert.ok(advanced.querySelectorAll('button').find(n=>n.textContent==='Advanced plan editor'));
+  assert.equal(editor().hidden,true);
+  button('Refine prompt').click();await settle();
+  assert.equal(editor().hidden,true);
+  assert.equal(ui.panel.querySelector('.composer-v2').hidden,false);
+  assert.match(visibleText(ui.panel),/Describe the changes you want/);
+  assert.equal(b.document.activeElement,ui.panel.querySelector('.composer-v2 textarea'));
 }));
