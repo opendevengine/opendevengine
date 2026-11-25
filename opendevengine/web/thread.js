@@ -9,7 +9,7 @@ const ERROR_WORDS = {
   context_overflow: "the question and sources were too large for this model's limits. Lower its context token limit in Settings → Models",
   provider_rate_limited: "the model provider's rate limit was reached. Try again in a minute",
   provider_rejected: "the model provider refused the request",
-  invalid_output: "the model's reply didn't pass validation twice. Try again or rephrase",
+  invalid_output: "the model's reply didn't pass validation. Try again or rephrase",
   role_unassigned: "no model is set for answering questions",
   source_unavailable: "the repository source is no longer available",
   cancelled: "it was cancelled",
@@ -62,7 +62,10 @@ function assistant(message, view, handlers) {
     box.append(detail);
   } else if (message.state === "failed") {
     const run = view.runs.find((item) => item.assistant_message_id === message.id);
-    const failed = run?.intent === "plan" ? "Couldn't make the plan" : "Couldn't answer";
+    const intent = run?.resolved_intent ?? run?.intent;
+    const failed = intent === "plan" ? "Couldn't make the plan"
+      : intent === "auto" ? "Couldn't process the request"
+      : "Couldn't answer";
     box.append(el("p", `${failed}: ${errorWords(message.error_code ?? run?.error_code)}.`, "msg-error"));
     if (run) button(box, "Retry", () => handlers.onRetry(run.id));
   } else if (message.state === "cancelled") {

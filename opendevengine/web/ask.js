@@ -35,7 +35,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
   const title=el('h1','Ask · saved planning');title.id='persistent-ask-title';title.setAttribute('tabindex','-1');panel.setAttribute('aria-labelledby',title.id);
   const status = el('p'); status.setAttribute('role', 'status');
   const header = value => { if (onAskRoute()) shell.setHeader(value); };
-  const knownNames = new Map(), scopeEvents = new Map(), staleScope = new Map(); let composerHandle = null;
+  const knownNames = new Map(), scopeEvents = new Map(), staleScope = new Map(); let composerHandle = null, composerGate = null;
   const pendingNotice=el('div');
   const body = el('div'); const source = el('aside'); source.setAttribute('aria-label', 'Snapshot source');
   const historyNotice = el('div'); historyNotice.className = 'history-notice';
@@ -78,6 +78,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
   const guard = () => (!draft && !planDraft) || window.confirm('Discard unsaved Ask or plan edits?');
   function discardDraft(){if(current){promptDrafts.delete(current.id);scopeDrafts.delete(current.id);try{window.sessionStorage?.removeItem(`ask-draft:${current.id}`);}catch{}}else{try{window.sessionStorage?.removeItem('ask-draft:new');}catch{}}draft=false;planDraft=false;}
   function renderPending(){
+    composerGate?.();
     pendingNotice.replaceChildren();if(!sendAttempt)return;
     pendingNotice.append(el('p',`Unconfirmed request for ${sendAttempt.conversation}. Retry the same request to reconcile it, or explicitly discard the pending client attempt. Discard does not cancel a request the server may already have accepted.`));
     link(pendingNotice,'Open pending conversation',`#/ask/${enc(sendAttempt.conversation)}`);
@@ -247,7 +248,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           }
         } catch (error) { if (token === epoch) say(`Couldn't start session: ${String(error.message || error).replaceAll('_', ' ')}. Retry Start session or open the plan to review its settings.`); }
       },
-      onRegenerate: () => { if (composer.value.trim()) return [...composer.root.querySelectorAll('button')].find(b => b.textContent === 'Generate plan')?.click(); say('Describe the change again, then choose Generate plan to make a new version with the current repositories.'); composer.focus(); },
+      onRegenerate: () => { if (composer.value.trim()) return composer.submit('plan'); say('Describe the change, then choose Regenerate to make a new version with the current repositories.'); composer.focus(); },
       onRetry: async runId => { try { await request(`/api/answer-runs/${enc(runId)}/retry`, 'POST', {}); if (token === epoch) { await load(); composerHandle?.focus(); } } catch (error) { if (token === epoch) say(error); } },
       onPickRoute: async repositoryId => {
         const keep = {routing, pendingQuestion};
@@ -292,6 +293,11 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       // A skipped send must throw: the composer treats a normal return as sent and clears the text.
       if(pending)throw new Error('Still sending the previous question.');
       if(token!==epoch || !content.trim())return;
+      // Preserve the original intent of a persisted uncertain submission.
+      if(intent==='auto' && sendAttempt?.conversation===id
+          && sendAttempt.content===content) {
+        intent=sendAttempt.intent;
+      }
       if (!(c.repository_ids || []).length) {
         const r = await request('/api/route', 'POST', {prompt: content, conversation_id: id, pinned_repository_ids: []}); if (token !== epoch) return;
         const status = r.status ?? r.state;
@@ -319,7 +325,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     const activeRuns = () => (c.runs || []).filter(r=>['queued','running'].includes(r.state));
     const composer = createComposer({request, draftKey: `ask-draft:${id}`, label: 'Question or planning request',
       initialText: sendAttempt?.conversation === id ? sendAttempt.content : null,
-      actions: [{label: 'Ask', intent: 'answer', variant: 'primary'}, {label: 'Generate plan', intent: 'plan'}],
+      actions: [{label: 'Send', intent: 'auto', variant: 'primary'}],
       onInput: text => { draft = Boolean(text.trim()); },
       onSend: ({text, intent}) => send(text, intent),
       onScopeChange: async ids => {
@@ -335,11 +341,21 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     const waiting = c.pending_route;
     if (waiting && !(c.repository_ids || []).length) {
       routing = {state: waiting.status, candidates: waiting.candidates || []};
-      let intent = 'answer'; try { intent = window.sessionStorage?.getItem(`ask-route-intent:${id}`) || 'answer'; } catch {}
+      let intent = 'auto'; try { intent = window.sessionStorage?.getItem(`ask-route-intent:${id}`) || 'auto'; } catch {}
       pendingQuestion = {text: waiting.prompt, intent};
       if (!composer.value.trim()) composer.setValue(waiting.prompt);
     }
-    modelRoles.then(settings => { if (token === epoch) gateModels(composer, settings); }, () => {});
+    let roleSettings;
+    composerGate = () => {
+      if (token === epoch && roleSettings) {
+        gateModels(composer, roleSettings,
+          sendAttempt?.conversation === id ? sendAttempt.intent : 'auto');
+      }
+    };
+    modelRoles.then(settings => {
+      roleSettings = settings;
+      if (token === epoch) composerGate?.();
+    }, () => {});
     if (composer.value.trim()) draft = true;
     body.append(composer.root);
     composerHandle = composer;
@@ -372,10 +388,13 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     if(active) timer=setTimeout(poll,1500);
   }
   // An unassigned role would only fail after sending; disable its action up front instead.
-  function gateModels(composer, settings) {
+  function gateModels(composer, settings, pendingIntent = 'auto') {
     const missing = [['answer', 'ask', 'answering questions'], ['plan', 'planning', 'planning']]
       .filter(([, role]) => settings?.roles?.[role]?.status === 'unassigned');
-    composer.setUnavailable(missing.map(([intent]) => intent), {
+    const unavailable = missing.map(([intent]) => intent);
+    const required = pendingIntent === 'auto' ? 'answer' : pendingIntent;
+    if (unavailable.includes(required)) unavailable.push('auto');
+    composer.setUnavailable(unavailable, {
       message: `No model is set for ${missing.map(([, , words]) => words).join(' or ')}.`,
       link: {text: 'Choose a model in Settings', href: '#/settings/providers'},
     });
@@ -390,7 +409,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     const gate = settings => { roles = settings; if (composer && token === epoch) gateModels(composer, settings); };
     renderSetup(setupHost, {request, onRoles: gate}).catch(() => setupHost.replaceChildren());
     composer = createComposer({request, draftKey: 'ask-draft:new', label: 'Question or planning request',
-      actions: [{label: 'Ask', intent: 'answer', variant: 'primary'}, {label: 'Generate plan', intent: 'plan'}],
+      actions: [{label: 'Send', intent: 'auto', variant: 'primary'}],
       onInput: text => { draft = Boolean(text.trim()); },
       onScopeChange: async () => {},
       onCancel: async () => {},

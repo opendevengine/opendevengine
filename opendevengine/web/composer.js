@@ -153,6 +153,7 @@ export function createComposer({ request, placeholder = "Ask about your code, or
 
   return {
     root,
+    submit,
     setChips(next) { chips = [...next]; renderChips(); },
     setBusy(next) {
       busy = Boolean(next);

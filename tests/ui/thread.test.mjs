@@ -61,6 +61,16 @@ test("failed answers explain the cause in words and offer Retry", async () => {
   assert.deepEqual(calls, [["onRetry", "answer_1"]]);
 });
 
+test("automatic request failures use the resolved intent when available", async () => {
+  const { host, render } = await setup();
+  for (const [resolved_intent, expected] of [[null, "Couldn't process the request"], ["plan", "Couldn't make the plan"], ["answer", "Couldn't answer"]]) {
+    render({ messages: [user(), answer({ state: "failed", content: null, citations: [], error_code: "invalid_output" })],
+      runs: [{ id: "answer_auto", assistant_message_id: "msg_a1", state: "failed", error_code: "invalid_output", intent: "auto", resolved_intent }] });
+    assert.ok(visibleText(host).includes(expected));
+    assert.ok(host.querySelectorAll("button").some((x) => x.textContent === "Retry"));
+  }
+});
+
 test("a failed plan request says the plan could not be made", async () => {
   const { host, render } = await setup();
   render({ messages: [user(), answer({ state: "failed", content: null, citations: [], error_code: "provider_timeout" })],

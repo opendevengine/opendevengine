@@ -48,8 +48,8 @@ test('real AskAPI plan edit, immutable history, exact source, export and conflic
   button('Export this saved version').click();await settle();assert.match(visibleText(side),new RegExp(latest.version.content_hash));assert.match(visibleText(side),/Human edited goal/);
   const old=side.querySelectorAll('a').find(x=>x.textContent==='Previous version');old.click();await settle(30);button('Edit plan').click();await settle();assert.equal(field('goal').value,'Bound delivery retries');
   b.window.location.hash=`#/ask/${seed.conversation.id}`;await settle(30);assert.match(visibleText(panel),/Durable UI test/);assert.ok(panel.querySelector('.conversation-title').classList.contains('sr-only'));
-  input(field('Question or planning request'),'How does mail delivery work?');button('Ask').click();await settle(30);
-  const c=call(`/api/conversations/${seed.conversation.id}`).body;assert.equal(c.messages.filter(x=>x.role==='user').length,1);assert.equal(c.runs.length,1);
+  input(field('Question or planning request'),'How does mail delivery work?');button('Send').click();await settle(30);
+  const c=call(`/api/conversations/${seed.conversation.id}`).body;assert.equal(c.messages.filter(x=>x.role==='user').length,1);assert.equal(c.runs.length,1);assert.equal(c.runs[0].intent,'auto');
   button('Cancel').click();await settle(30);assert.equal(call(`/api/conversations/${seed.conversation.id}`).body.runs[0].state,'cancelled');
   // Wait for the cancelled state to reach the rendered conversation.
   const retryDeadline = Date.now() + 5000;
@@ -89,8 +89,8 @@ test('uncertain message submission reuses client ID and survives navigation refu
  const button=t=>ui.panel.querySelectorAll('button').find(b=>b.textContent===t);
  const prompt=ui.panel.querySelectorAll('textarea').at(-1);input(prompt,'Preserve this request');
  b.window.location.hash='#/settings';await settle();assert.equal(b.window.location.hash,'#/ask/c');assert.equal(prompt.value,'Preserve this request');
- button('Ask').click();await settle();assert.match(visibleText(ui.panel),/Connection lost/);
- button('Ask').click();await settle();assert.equal(submitted.length,2);assert.equal(submitted[0].client_request_id,submitted[1].client_request_id);assert.equal(submitted[0].intent,'answer');
+ button('Send').click();await settle();assert.match(visibleText(ui.panel),/Connection lost/);
+ button('Send').click();await settle();assert.equal(submitted.length,2);assert.equal(submitted[0].client_request_id,submitted[1].client_request_id);assert.equal(submitted[0].intent,'auto');
 });
 
 test('source and conversation reads fence late responses; citations render untrusted text literally',async()=>{

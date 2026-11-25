@@ -57,7 +57,7 @@ test("first send from the landing page creates a titled conversation with chosen
   assert.deepEqual(posts[0], { title: "What does storefront-app do and how is it structured?", repository_ids: ["gh:1"] });
   assert.equal(b.window.location.hash, "#/ask/conv_new");
   assert.equal(posts[1].content, "What does storefront-app do and how is it structured?");
-  assert.equal(posts[1].intent, "answer");
+  assert.equal(posts[1].intent, "auto");
   assert.deepEqual(b.recent.map((r) => r.title), ["What does storefront-app do and how is it structured?"]);
 });
 
@@ -98,7 +98,7 @@ test("recent list shows titles and falls back to Untitled, never ids", async () 
   assert.deepEqual(b.recent.map((r) => r.href), ["#/ask/conv_1", "#/ask/conv_2"]);
 });
 
-test("unassigned model roles disable Ask and Generate plan before sending, on the landing page and in a conversation", async () => {
+test("unified Send requires the answering model and reports missing planning models", async () => {
   const conversation = { id: "conv_1", title: "Deploy flow", scope_revision: 1, repository_ids: [], messages: [], runs: [], plans: [] };
   const roles = { settings: { local_only: true }, roles: { ask: { status: "unassigned" }, planning: { status: "ready", model: "sonnet", destination: { kind: "local" } } } };
   const respond = (m, u) => {
@@ -110,15 +110,24 @@ test("unassigned model roles disable Ask and Generate plan before sending, on th
   for (const hash of ["#/ask", "#/ask/conv_1"]) {
     const b = await boot(respond, { hash });
     await settle(10);
-    assert.equal(b.button("Ask").disabled, true, hash);
-    assert.equal(b.button("Generate plan").disabled, false, hash);
+    assert.equal(b.button("Send").disabled, true, hash);
+    assert.equal(b.button("Ask"), undefined, hash);
+    assert.equal(b.button("Generate plan"), undefined, hash);
     assert.match(visibleText(b.ui.panel), /No model is set for answering questions\. Choose a model in Settings/, hash);
   }
   roles.roles.planning = { status: "unassigned" };
   const b = await boot(respond, { hash: "#/ask/conv_1" });
   await settle(10);
-  assert.equal(b.button("Generate plan").disabled, true);
+  assert.equal(b.button("Send").disabled, true);
   assert.match(visibleText(b.ui.panel), /No model is set for answering questions or planning\./);
+  // Questions can still be answered when only the planning model is missing.
+  roles.roles.ask = { status: "ready", model: "local", destination: { kind: "local" } };
+  for (const hash of ["#/ask", "#/ask/conv_1"]) {
+    const ready = await boot(respond, { hash });
+    await settle(10);
+    assert.equal(ready.button("Send").disabled, false, hash);
+    assert.match(visibleText(ready.ui.panel), /No model is set for planning\./);
+  }
 });
 
 test("citations open in the side panel when Ask has one", async () => {
@@ -184,7 +193,7 @@ test("choosing repositories after no match clears the routing notice and sends t
   assert.doesNotMatch(shownText(b.ui.panel), /No repository matched/);
   assert.equal(posts.length, 1);
   assert.equal(posts[0].content, "How does checkout create an order?");
-  assert.equal(posts[0].intent, "answer");
+  assert.equal(posts[0].intent, "auto");
 });
 
 test("choosing repositories after no match sends the question as edited, and nothing once it is cleared", async () => {
