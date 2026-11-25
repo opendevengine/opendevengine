@@ -99,6 +99,288 @@ class AskTests(unittest.TestCase):
         self.routing.route('mail delivery',other)
         self.service.delete(other)
         self.assertIsNone(self.service.get(other)['pending_route'])
+    def test_auto_intent_answer(self):
+        self.transport.output={'intent':'answer'}
+
+        def respond():
+            if self.transport.calls > 1:
+                self.transport.output={
+                    'answer':'Worker sends mail',
+                    'citation_ids':['e1']}
+
+        self.transport.callback=respond
+
+        run=self.service.send(
+            self.conv,'How does mail work?','auto-answer',intent='auto')
+
+        self.assertEqual(run['intent'],'auto')
+        self.assertIsNone(run['resolved_intent'])
+        self.work()
+
+        saved=self.service.get_run(run['id'])
+        self.assertEqual(saved['state'],'completed')
+        self.assertEqual(saved['intent'],'auto')
+        self.assertEqual(saved['resolved_intent'],'answer')
+        self.assertEqual(self.transport.calls,2)
+        self.assertEqual(len(self.service.get(self.conv)['messages']),2)
+
+        replay=self.service.send(
+            self.conv,'How does mail work?','auto-answer',intent='auto')
+        self.assertEqual(replay['id'],run['id'])
+
+        with self.assertRaises(IdempotencyConflict):
+            self.service.send(
+                self.conv,'How does mail work?','auto-answer',intent='plan')
+
+    def test_auto_intent_plan(self):
+        self.transport.output={'intent':'plan'}
+
+        def respond():
+            if self.transport.calls > 1:
+                request=self.transport.requests[-1]
+                body=json.loads(request.body)
+                payload=json.loads(body['messages'][1]['content'])
+
+                evidence_id=next(
+                    key for key, item in payload['evidence'].items()
+                    if item['path']=='worker.py'
+                    and item['start_line']==1
+                    and item['end_line']==3)
+
+                plan=copy.deepcopy(self.content)
+
+                plan['citations'][0]['id']=evidence_id
+
+                for section in ('findings','steps','validation'):
+                    for item in plan[section]:
+                        item['citation_ids']=[
+                            evidence_id if cid=='e1' else cid
+                            for cid in item['citation_ids']]
+
+                self.transport.output=plan
+
+        self.transport.callback=respond
+        run=self.service.send(
+            self.conv,'Add bounded mail retries','auto-plan',intent='auto')
+        self.work()
+
+        saved=self.service.get_run(run['id'])
+        self.assertEqual(saved['state'],'completed')
+        self.assertEqual(saved['intent'],'auto')
+        self.assertEqual(saved['resolved_intent'],'plan')
+        self.assertEqual(self.transport.calls,2)
+        self.assertEqual(len(self.plans.list_plans(self.conv)['items']),1)
+
+        replay=self.service.send(
+            self.conv,'Add bounded mail retries','auto-plan',intent='auto')
+        self.assertEqual(replay['id'],run['id'])
+        self.assertEqual(len(self.plans.list_plans(self.conv)['items']),1)
+
+    def test_auto_intent_clarify(self):
+        self.transport.output={'intent':'clarify'}
+        run=self.service.send(
+            self.conv,'Do something','auto-clarify',intent='auto')
+        self.work()
+
+        saved=self.service.get_run(run['id'])
+        self.assertEqual(saved['state'],'completed')
+        self.assertEqual(saved['resolved_intent'],'clarify')
+        self.assertEqual(self.transport.calls,1)
+        self.assertEqual(self.plans.list_plans(self.conv)['items'],[])
+        messages=self.service.get(self.conv)['messages']
+        self.assertIn('clarify',messages[1]['content'])
+
+    def test_auto_intent_invalid_output(self):
+        self.transport.output={'intent':'execute'}
+        run=self.service.send(
+            self.conv,'Change worker','auto-invalid',intent='auto')
+        self.work()
+
+        saved=self.service.get_run(run['id'])
+        self.assertEqual(saved['state'],'failed')
+        self.assertEqual(saved['error_code'],'invalid_output')
+        self.assertEqual(self.plans.list_plans(self.conv)['items'],[])
+
+    def test_auto_intent_retry_preserves_resolution(self):
+        self.transport.output={'intent':'answer'}
+
+        def respond():
+            if self.transport.calls > 1:
+                self.transport.output={
+                    'answer':'Invalid answer',
+                    'citation_ids':['invented']}
+
+        self.transport.callback=respond
+        run=self.service.send(
+            self.conv,'Explain mail','auto-retry',intent='auto')
+        self.work()
+
+        saved=self.service.get_run(run['id'])
+        self.assertEqual(saved['state'],'failed')
+        self.assertEqual(saved['resolved_intent'],'answer')
+
+        self.transport.callback=None
+        self.transport.output={
+            'answer':'Worker sends mail','citation_ids':['e1']}
+        calls=self.transport.calls
+
+        self.service.retry(run['id'])
+        self.work()
+
+        saved=self.service.get_run(run['id'])
+        self.assertEqual(saved['state'],'completed')
+        self.assertEqual(saved['resolved_intent'],'answer')
+        self.assertEqual(self.transport.calls,calls+1)
+        self.assertEqual(len(self.service.get(self.conv)['messages']),2)
+
+    def test_auto_intent_classification_uses_source_policy(self):
+        self.transport.output={'intent':'clarify'}
+        with patch.object(
+                self.providers,'generate',
+                wraps=self.providers.generate) as generate:
+            run=self.service.send(
+                self.conv,'Help','auto-policy',intent='auto')
+            self.work()
+            self.assertEqual(generate.call_count,1)
+            self.assertIs(
+                generate.call_args.kwargs['contains_source'],True)
+
+        self.assertEqual(self.service.get_run(run['id'])['state'],'completed')
+
+    def test_auto_intent_cancel_during_classification(self):
+        self.transport.output={'intent':'plan'}
+        run=self.service.send(
+            self.conv,'Change mail worker','auto-cancel',intent='auto')
+
+        self.transport.callback=lambda: self.service.cancel(run['id'])
+        self.work()
+
+        saved=self.service.get_run(run['id'])
+        self.assertEqual(saved['state'],'cancelled')
+        self.assertIsNone(saved['resolved_intent'])
+        self.assertEqual(self.transport.calls,1)
+        self.assertEqual(self.plans.list_plans(self.conv)['items'],[])
+
+    def test_auto_intent_shutdown_during_classification(self):
+        self.transport.output={'intent':'clarify'}
+        run=self.service.send(
+            self.conv,'Help','auto-shutdown',intent='auto')
+
+        def interrupt():
+            raise JobInterrupted()
+
+        self.transport.callback=interrupt
+        self.work()
+
+        self.assertEqual(self.jobs.get(run['job_id']).state,'queued')
+
+        self.transport.callback=None
+        self.work()
+
+        saved=self.service.get_run(run['id'])
+        self.assertEqual(saved['state'],'completed')
+        self.assertEqual(saved['resolved_intent'],'clarify')
+        self.assertEqual(len(self.service.get(self.conv)['messages']),2)
+
+    def test_auto_intent_remote_classifier_privacy(self):
+        remote=self.providers.create_profile({
+            'name':'remote-classifier',
+            'adapter':'openai_compatible',
+            'endpoint':'https://model.example.invalid/v1',
+            'model':'remote-model',
+            'config':{
+                'capabilities':['chat'],
+                'allow_external_source':False
+            }
+        })
+
+        self.providers.update_settings(local_only=False)
+        self.providers.assign_role('ask',remote['id'])
+
+        for local_only,expected in (
+                (False,'source_sharing_not_allowed'),
+                (True,'destination_not_allowed')):
+            self.providers.update_settings(local_only=local_only)
+            run=self.service.send(
+                self.conv,'Explain mail',
+                'privacy-'+str(local_only),intent='auto')
+            self.work()
+
+            saved=self.service.get_run(run['id'])
+            self.assertEqual(saved['state'],'failed')
+            self.assertEqual(saved['error_code'],expected)
+            self.assertEqual(self.transport.calls,0)
+
+    def test_auto_intent_remote_planner_privacy(self):
+        remote=self.providers.create_profile({
+            'name':'remote-planner',
+            'adapter':'openai_compatible',
+            'endpoint':'https://model.example.invalid/v1',
+            'model':'remote-model',
+            'config':{
+                'capabilities':['chat'],
+                'allow_external_source':False
+            }
+        })
+
+        self.providers.update_settings(local_only=False)
+        self.providers.assign_role('planning',remote['id'])
+        self.transport.output={'intent':'plan'}
+
+        run=self.service.send(
+            self.conv,'Change mail worker','auto-plan-policy',intent='auto')
+        self.work()
+
+        saved=self.service.get_run(run['id'])
+        self.assertEqual(saved['state'],'failed')
+        self.assertEqual(saved['resolved_intent'],'plan')
+        self.assertEqual(saved['error_code'],'source_sharing_not_allowed')
+        self.assertEqual(self.transport.calls,1)
+        self.assertEqual(self.plans.list_plans(self.conv)['items'],[])
+
+    def test_auto_intent_clarify_queue_replay(self):
+        self.transport.output={'intent':'clarify'}
+        run=self.service.send(
+            self.conv,'Help','auto-clarify-replay',intent='auto')
+
+        lease=self.jobs.claim('first',kinds=['ask.answer'])
+        self.service.run_answer(
+            lease.job,JobContext(self.jobs,lease,30000))
+
+        self.assertEqual(self.service.get_run(run['id'])['state'],'completed')
+
+        self.jobs.release_safe(lease)
+        self.work()
+
+        self.assertEqual(self.jobs.get(run['job_id']).state,'succeeded')
+        self.assertEqual(self.transport.calls,1)
+        self.assertEqual(len(self.service.get(self.conv)['messages']),2)
+
+    def test_auto_intent_plan_queue_replay(self):
+        self.transport.output={'intent':'plan'}
+
+        def respond():
+            if self.transport.calls > 1:
+                self.transport.output=self.content
+
+        self.transport.callback=respond
+
+        run=self.service.send(
+            self.conv,'confirmation plan','auto-plan-replay',intent='auto')
+
+        lease=self.jobs.claim('first',kinds=['ask.answer'])
+        self.service.run_answer(
+            lease.job,JobContext(self.jobs,lease,30000))
+
+        self.assertEqual(self.service.get_run(run['id'])['state'],'completed')
+
+        self.jobs.release_safe(lease)
+        self.work()
+
+        self.assertEqual(self.jobs.get(run['job_id']).state,'succeeded')
+        self.assertEqual(self.transport.calls,2)
+        self.assertEqual(len(self.plans.list_plans(self.conv)['items']),1)
+
     def test_runs_report_their_intent(self):
         self.service.send(self.conv,'Plan retries','plan-intent',intent='plan')
         runs=self.service.get(self.conv)['runs']
