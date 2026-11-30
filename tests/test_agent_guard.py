@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -346,6 +347,62 @@ class EditRules(GuardCase):
         self.assertAllowed(self.run_guard({"tool_name": "Read", "tool_input": {"file_path": "/x/scripts/agent_guard.py"}}))
         self.assertBlocked(self.run_guard({"tool_name": "Read", "tool_input": {"file_path": H + "/small-model-lab/x.md"}}))
         self.assertBlocked(self.run_guard({"tool_name": "Grep", "tool_input": {"pattern": "x", "path": H + "/sml"}}))
+
+
+class GpuWindow(GuardCase):
+    GPU_CMDS = [
+        "ollama run qwen3:8b 'hi'",
+        "curl -s http://100.64.0.1:11434/api/generate -d '{}'",
+        "curl http://localhost:11434/v1/chat/completions",
+        "CUDA_VISIBLE_DEVICES=0 python bench.py",
+        "PYTHONPATH=.:tests python -m plan_evaluation --endpoint http://100.64.0.1:11434/v1 --model qwen3:8b",
+    ]
+    STILL_BLOCKED = [
+        "ollama pull llama3",
+        "ollama stop qwen3:8b",
+        "curl http://localhost:11434/api/delete -d '{}'",
+        "curl https://api.anthropic.com/v1/messages",
+        "OPENDEVENGINE_EVAL_API_KEY=x python -m plan_evaluation --endpoint http://h:11434/v1",
+        "PYTHONPATH=.:tests python -m plan_evaluation --endpoint https://api.groq.com/openai/v1",
+        "TRAINLM_GPU_AUTHORIZED=1 ./run.sh eval",
+        "OPENDEVENGINE_DOCKER_TESTS=1 python -m unittest",
+    ]
+
+    def run_with_window(self, cmd, until, role="codex"):
+        auth = Path(self.tmp.name) / "gpu-authorization"
+        auth.write_text("until=%s\n" % until, encoding="utf-8")
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/home/u",
+               "OPENDEVENGINE_PROTECTED_FILE": str(self.protected), "OPENDEVENGINE_GPU_AUTH_FILE": str(auth)}
+        if role:
+            env["OPENDEVENGINE_AGENT"] = role
+        return subprocess.run([sys.executable, "-I", str(GUARD)], input=json.dumps(self.bash(cmd)), env=env,
+                              capture_output=True, text=True, timeout=10)
+
+    @staticmethod
+    def at(hours):
+        return (datetime.now(timezone.utc) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def test_open_window_allows_gpu_inference_only(self):
+        for cmd in self.GPU_CMDS:
+            with self.subTest(cmd=cmd):
+                self.assertAllowed(self.run_with_window(cmd, self.at(8)), cmd)
+        for cmd in self.STILL_BLOCKED:
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.run_with_window(cmd, self.at(8)), cmd)
+
+    def test_expired_overlong_or_missing_window_blocks(self):
+        for until in (self.at(-1), self.at(25), "tomorrow"):
+            with self.subTest(until=until):
+                self.assertBlocked(self.run_with_window("ollama run qwen3:8b hi", until))
+        self.assertBlocked(self.run_guard(self.bash("ollama run qwen3:8b hi"), role="codex"))
+
+    def test_window_never_applies_outside_workspace(self):
+        self.assertBlocked(self.run_with_window("ollama run qwen3:8b hi", self.at(8), role=""))
+
+    def test_agents_cannot_write_window_file(self):
+        self.assertBlocked(self.run_guard(self.bash("echo until=2099-01-01T00:00:00Z > " + WS + "/gpu-authorization")))
+        edit = {"tool_name": "Write", "tool_input": {"file_path": WS + "/gpu-authorization", "content": ""}}
+        self.assertBlocked(self.run_guard(edit))
 
 
 class Initialization(GuardCase):

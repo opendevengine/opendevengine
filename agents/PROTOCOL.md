@@ -80,6 +80,15 @@ Workers run the targeted tests the task names plus `-m unittest discover -s test
 - One heavy CPU job at a time (venv installs, large downloads, full UI suite in parallel). The lead schedules them.
 - Before a heavy job, check `uptime`, `free -g`, `df -h ~` and `nvidia-smi`. If another project's training or benchmark is running, wait.
 - OpenDevEngine has no GPU jobs. Any CUDA use is a gate (`OPENDEVENGINE_GPU_AUTHORIZED`, owner-only, same convention as the other projects).
+- **Owner GPU window.** The owner may open a time-limited window by writing one line
+  `until=<UTC, YYYY-MM-DDTHH:MM:SSZ>` (at most 24 h ahead) to `$OPENDEVENGINE_WORKTREES/gpu-authorization`.
+  While it is open, agents may use CUDA, `ollama run`, inference calls to the shared Ollama with
+  models already pulled, live provider tests against local Ollama, and `plan_evaluation` against
+  local Ollama. Still gated: pulling, creating or deleting models, stopping or reconfiguring Ollama,
+  paid APIs, Docker, and other projects' GPU gates. Before each GPU job, check
+  `nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv` and free VRAM. If another
+  project's training or benchmark is running, or free VRAM is under 4096 MiB, wait. Run one GPU job
+  at a time, keep runs short and bounded, and stop starting new GPU work when the window ends.
 - The local workers already use the shared Ollama `qwen3:8b`; that is authorized. It keeps several GB of VRAM loaded for a few minutes after the last request. Any other inference (other models, `ollama run`, OpenDevEngine against a real Ollama) is a gate. Never pull, create, stop or reconfigure Ollama models.
 
 ## Gates (only the owner can open these)

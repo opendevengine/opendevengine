@@ -18,8 +18,12 @@ Current milestone (owner decision): **land the unified Ask workflow.**
   read-only for every agent: review it with `git log`/`git diff` from the main checkout.
   Never commit to, rebase or reset that branch.
 - Steps:
-  1. In the main checkout: `git switch -c feat/unified-ask feat/unified-ask-provider-workflow`
-     (a new branch; the original stays untouched). Then `git merge main` if it is behind.
+  1. Topic branch `feat/unified-ask` in the main checkout. If it does not exist, create it with
+     `git branch feat/unified-ask feat/unified-ask-provider-workflow` (the original stays
+     untouched). It must carry the workspace before you work on it: if
+     `git merge-base --is-ancestor main feat/unified-ask` fails, switch and merge in **one**
+     command, `git switch feat/unified-ask && git merge --no-ff main`, so the guard files are
+     back immediately. Verify `scripts/agent_guard.py` exists afterwards.
   2. Run the mandatory suite there. Review the commits against the CONTRIBUTING safety
      boundaries, and have codex review `main..feat/unified-ask` independently.
   3. Fix findings through worker tasks with `base: feat/unified-ask`; merge their branches back
@@ -51,8 +55,11 @@ If you are waiting for workers or the owner and nothing else is useful, end your
 messages and the watchdog wake you.
 
 ## Discipline
+- Guard continuity: never leave the main checkout, or give a worker a `base:`, on a branch
+  without `scripts/agent_guard.py` and the hook configs. Merge `main` into such a branch first.
 - Report only what commands show. Never claim a suite passed if any part was skipped or not run.
-- Gates: see PROTOCOL. You never run live provider tests, Docker or GPU work; the owner does.
+- Gates: see PROTOCOL. No Docker or paid provider calls. GPU and local-Ollama inference only
+  inside an open owner GPU window (PROTOCOL, Resources), one job at a time, checking VRAM first.
 - Token use: caveman style in chat, task and log files; normal English in PR text, docs and
   owner messages. Do not re-read files you already read. Keep task files short.
 - Stop: when the next step on every path needs the owner, write a short status summary to

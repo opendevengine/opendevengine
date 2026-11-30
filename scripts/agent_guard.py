@@ -28,12 +28,17 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 
 ROLE = os.environ.get("OPENDEVENGINE_AGENT", "")
 WORKERS = ("codex", "opencode", "claude-local")
 WORKSPACE = os.environ.get("OPENDEVENGINE_WORKTREES") or os.path.expanduser("~/ai/projects/opendevengine-agents")
 PROTECTED_FILE = os.environ.get("OPENDEVENGINE_PROTECTED_FILE") or os.path.join(WORKSPACE, "protected-projects.txt")
 SESSION = os.environ.get("OPENDEVENGINE_SESSION", "opendevengine-agents")
+# Owner-written, untracked: a single line `until=YYYY-MM-DDTHH:MM:SSZ` opens a GPU window of at
+# most 24 hours for workspace agents. Rules tagged GPU below are lifted while it is open.
+GPU_AUTH_FILE = os.environ.get("OPENDEVENGINE_GPU_AUTH_FILE") or os.path.join(WORKSPACE, "gpu-authorization")
+GPU = "gpu"
 
 CREDENTIAL_VARS = (r"(HF_TOKEN|HUGGING_FACE_HUB_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|"
                    r"CLAUDE_CODE_OAUTH_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY|OPENROUTER_API_KEY|GH_TOKEN|"
@@ -44,12 +49,16 @@ SHELL_DENY = [
     # GPU (shared workstation convention: any project's owner-only gate)
     (r"\b[A-Z]+_(GPU_AUTHORIZED|ALLOW_SHARED_GPU|MIN_FREE_VRAM_MIB)\s*=", "GPU authorization is owner-only; the owner runs GPU steps in the control window"),
     (r"\bexport\s+[A-Z]+_(GPU_AUTHORIZED|ALLOW_SHARED_GPU)\b", "GPU authorization is owner-only"),
-    (r"\bCUDA_VISIBLE_DEVICES\s*=\s*['\"]?\d", "agents must not target the GPU"),
+    (r"\bCUDA_VISIBLE_DEVICES\s*=\s*['\"]?\d", "agents must not target the GPU outside an owner GPU window", GPU),
     # Shared Ollama and live or paid model calls
-    (r"\bollama\s+(stop|rm|pull|push|serve|create|cp|run|signin|signout)\b", "Ollama is shared; only the owner changes it or starts new inference"),
-    (r":11434/(api/(generate|chat|embed|embeddings|pull|push|create|copy|delete)|v1/)", "new inference on the shared Ollama is an owner gate"),
-    (r"\bapi\.(anthropic|openai)\.com\b|generativelanguage\.googleapis\.com|openrouter\.ai/api", "paid model API calls need owner approval"),
-    (r"\bOPENDEVENGINE_EVAL_API_KEY\s*=|-m\s+plan_evaluation\b", "live model evaluation is an owner gate"),
+    (r"\bollama\s+(stop|rm|pull|push|serve|create|cp|signin|signout)\b", "Ollama is shared; only the owner changes its models or service"),
+    (r":11434/api/(pull|push|create|copy|delete)\b", "Ollama is shared; only the owner changes its models"),
+    (r"\bollama\s+run\b", "new inference on the shared Ollama needs an owner GPU window", GPU),
+    (r":11434/(api/(generate|chat|embed|embeddings)|v1/)", "new inference on the shared Ollama needs an owner GPU window", GPU),
+    (r"\bapi\.(anthropic|openai|groq|mistral|together)\.(com|ai|xyz)\b|generativelanguage\.googleapis\.com|openrouter\.ai/api", "paid model API calls need owner approval"),
+    (r"\bOPENDEVENGINE_EVAL_API_KEY\s*=", "live evaluation with a provider key is an owner gate (paid)"),
+    (r"-m\s+plan_evaluation\b(?![^;&|]*:11434)", "live evaluation against a non-local endpoint is an owner gate (paid)"),
+    (r"-m\s+plan_evaluation\b", "live evaluation on the shared Ollama needs an owner GPU window", GPU),
     (r"\bOPENDEVENGINE_(DOCKER_TESTS|SESSION_DOCKER|SESSION_DOCKER_IMAGE|TEST_IMAGE)\s*=", "Docker-backed tests are an owner gate"),
     (r"(^|[;&|(`]\s*|\s)(codex\s+(exec|e|review|cloud|resume)\b|claude\b[^;&|]*\s(-p|--print)\b|opencode\s+run\b)", "do not start nested agent CLIs (quota); use scripts/agent_send.sh"),
     # Authentication and global agent configuration
@@ -105,6 +114,7 @@ PROTECTED = [
     r"test_agent_guard\.py",
     r"agents_workspace\.sh",
     r"protected-projects\.txt",
+    r"gpu-authorization",
     r"settings(\.local)?\.json(\.\w+)?",
     r"hooks\.json",
     r"(^|[\s/'\"])\.(claude|codex|opencode)([\s/'\"]|$)",
@@ -160,6 +170,20 @@ def load_protected():
     return join(names), join(off)
 
 
+def gpu_window_open():
+    """True while a workspace agent has a valid, unexpired owner GPU window (at most 24h)."""
+    if not ROLE:
+        return False
+    try:
+        with open(GPU_AUTH_FILE, encoding="utf-8") as fh:
+            m = re.search(r"^until\s*=\s*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s*$", fh.read(), re.M)
+        until = datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (OSError, AttributeError, ValueError):
+        return False
+    now = datetime.now(timezone.utc)
+    return now < until <= now + timedelta(hours=24)
+
+
 def shell_text(tool_input):
     """Command text of a shell-like tool call, or None."""
     if not isinstance(tool_input, dict):
@@ -203,6 +227,7 @@ def check(event, other_re, off_re):
     other = "other projects and existing worktrees are read-only for OpenDevEngine agents"
     offlimits = "this project is off limits (no reads either)"
     worker = ROLE in WORKERS
+    gpu_open = gpu_window_open()
     foreign = "workers write only in their own worktree and the board" if worker else ""
 
     def check_path(p, full):
@@ -223,8 +248,8 @@ def check(event, other_re, off_re):
     if cmd is not None and "*** Begin Patch" in cmd:
         added = "\n".join(line[1:] for line in cmd.splitlines()
                           if line.startswith("+") and not line.startswith("+++"))
-        for pattern, reason in SHELL_DENY:
-            if re.search(pattern, added):
+        for pattern, reason, *tag in SHELL_DENY:
+            if re.search(pattern, added) and not (tag and gpu_open):
                 deny(reason)
         for p in edit_paths({}, cmd):
             check_path(p, full_path(p))
@@ -233,8 +258,8 @@ def check(event, other_re, off_re):
     if cmd is not None:
         if off_re and (re.search(off_re, cmd) or re.search(off_re, cwd)):
             deny(offlimits)
-        for pattern, reason in SHELL_DENY:
-            if re.search(pattern, cmd):
+        for pattern, reason, *tag in SHELL_DENY:
+            if re.search(pattern, cmd) and not (tag and gpu_open):
                 deny(reason)
         if worker:
             for pattern, reason in WORKER_DENY:
