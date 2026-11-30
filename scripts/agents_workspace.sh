@@ -99,7 +99,11 @@ command -v git >/dev/null || die "git not installed"
 command -v python3 >/dev/null || die "python3 not installed (needed by the guard hook)"
 
 # Reuse a running session: never kill or rebuild it (agents may be mid-task).
-if tmux has-session -t "=$SESSION" 2>/dev/null; then
+# --dry-run still prints the full plan (pane commands included), changing nothing.
+if tmux has-session -t "=$SESSION" 2>/dev/null && [ "$DRY" = 1 ]; then
+  echo "session '$SESSION' already running; a real run would reuse it unchanged."
+  echo "Printing what a fresh launch would do:"
+elif tmux has-session -t "=$SESSION" 2>/dev/null; then
   echo "session '$SESSION' already running; reusing it"
   # Tag untagged agent panes (sessions started before @agent existed), by pane order.
   i=0
