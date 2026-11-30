@@ -11,7 +11,7 @@ import {createAskPanel} from '../../opendevengine/web/ask.js';
 const bridge=fileURLToPath(new URL('./ask-service-bridge.py',import.meta.url));
 const html=readFileSync(new URL('../../opendevengine/web/index.html',import.meta.url),'utf8');
 
-async function exercise(fn) {
+async function exercise(fn, {prepare = seed => seed, respond = (call, path, method, body) => call(path, method, body)} = {}) {
   const dir=mkdtempSync(join(tmpdir(),'ask-inline-'));
   const call=(path,method='GET',body)=>{
     const url=new URL(path,'http://localhost');
@@ -19,9 +19,9 @@ async function exercise(fn) {
       [bridge,dir],{input:JSON.stringify({path:url.pathname,query:url.search.slice(1),method,body}),encoding:'utf8'}));
   };
   try {
-    const seed=call('/test/seed','POST').body;
+    const seed=prepare(call('/test/seed','POST').body,call);
     const hash=`#/ask/${seed.conversation.id}`;
-    const b=createBrowser(html,{hash,respond:(m,u,o)=>call(u,m,o.body?JSON.parse(o.body):undefined)});
+    const b=createBrowser(html,{hash,respond:(m,u,o)=>respond(call,u,m,o.body?JSON.parse(o.body):undefined)});
     install(b);b.window.confirm=()=>true;
     const ui=await createAskPanel({host:b.document.getElementById('view-ask')});
     await settle(30);
@@ -140,4 +140,64 @@ test('Edit prompt preserves text when the version changed, and can discard safel
   assert.equal(editor().hidden,true);
   assert.equal(b.window.location.hash,hash);
   assert.match(visibleText(ui.panel),/Newer saved goal/);
+}));
+
+test('Refine prompt sends the version shown at click and keeps the draft on conflict', async()=>exercise(async({seed,b,ui,call,button})=>{
+  button('Refine prompt').click();
+  const field=ui.panel.querySelector('.composer-v2 textarea');
+  input(field,'Add backoff');
+  const newer={...seed.plan.version.content,goal:'Newer saved prompt'};
+  assert.equal(call(`/api/plans/${seed.plan.id}/versions`,'POST',{content:newer,parent_version_id:seed.plan.version.id}).status,201);
+  button('Send').click();await settle(30);
+  const post=b.requests.find(r=>r.method==='POST'&&r.url.endsWith('/messages'));
+  assert.deepEqual(JSON.parse(post.body).refinement_target,{plan_id:seed.plan.id,version_id:seed.plan.version.id});
+  assert.equal(call(`/api/conversations/${seed.conversation.id}`).body.runs.length,0);
+  assert.equal(field.value,'Add backoff');
+  assert.match(visibleText(ui.panel),/saved prompt changed/);
+}));
+
+test('Retry keeps prompt editing disabled until the server responds', async()=>{
+  let finishRetry;
+  const retryGate=new Promise(resolve=>{finishRetry=resolve;});
+  await exercise(async({button,editor,call,seed,b})=>{
+    const edit=button('Edit prompt');
+    assert.equal(edit.disabled,false);
+    button('Retry').click();await settle();
+    assert.ok(b.requests.some(r=>r.method==='POST'&&r.url.endsWith('/retry')));
+    assert.equal(button('Edit prompt').disabled,true);
+    button('Edit prompt').click();
+    assert.equal(editor().hidden,true);
+    finishRetry();await settle(30);
+    const [run]=call(`/api/conversations/${seed.conversation.id}`).body.runs;
+    assert.equal(run.state,'queued');
+    call(`/api/answer-runs/${run.id}/cancel`,'POST',{});
+  },{
+    prepare(seed,call){
+      const run=call(`/api/conversations/${seed.conversation.id}/messages`,'POST',{content:'Explain retries',client_request_id:'retry'}).body;
+      call(`/api/answer-runs/${run.id}/cancel`,'POST',{});
+      return seed;
+    },
+    async respond(call,path,method,body){
+      if(method==='POST'&&path.endsWith('/retry')) await retryGate;
+      return call(path,method,body);
+    },
+  });
+});
+
+test('Edit prompt saves a pinned revision in a conversation without repositories', async()=>exercise(async({seed,b,call,button,editor})=>{
+  button('Edit prompt').click();
+  input(editor().querySelector('textarea'),'Refine the draft goal');
+  button('Save prompt').click();await settle(30);
+  const conversation=call(`/api/conversations/${seed.conversation.id}`).body;
+  assert.deepEqual(conversation.repository_ids,[]);
+  assert.equal(conversation.runs.length,1);
+  assert.equal(conversation.runs[0].intent,'refine');
+  assert.equal(b.requests.some(r=>r.url==='/api/route'),false);
+  call(`/api/answer-runs/${conversation.runs[0].id}/cancel`,'POST',{});
+},{
+  prepare(_seed,call){
+    const conversation=call('/api/conversations','POST',{title:'Unscoped plan'}).body;
+    const plan=call('/api/plans','POST',{conversation_id:conversation.id,content:{goal:'Draft goal',user_request:'Draft goal'}}).body;
+    return {conversation,plan};
+  },
 }));
