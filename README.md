@@ -117,9 +117,16 @@ with `--data-dir`.
    **Pull request author** under **Advanced**.
 2. *(Optional)* Choose a different provider for **Plans & answers**, for example a Local model.
 3. **Repositories:** turn on **Use in Ask** and **Allow changes** for the target repository.
-4. **Ask:** describe the change with the repository attached and click **Generate plan**.
-   New plans use the coding provider you chose and are ready to start; click **Start session**
-   on the plan card.
+4. In **Ask**, attach the repository and use **Send** for questions and change requests.
+   Ask decides whether to answer, draft a plan, or refine a saved plan. It asks for
+   clarification when the request is unclear. To refine a plan, describe the changes in a
+   message. When **Refine prompt** is available, select it on the card first to target the
+   version you are reviewing.
+   To rewrite the full implementation prompt, use **Edit prompt** and **Save prompt**.
+   Review the new plan version and re-approve any validation checks you want to run under
+   **Details & history → Advanced plan editor**, then select **Save immutable version**.
+   Ask does not run repository commands or publish changes. Select **Start session** on
+   the reviewed plan when it is ready.
 5. **Session:** follow progress, the diff and checks. Validation runs inside the container.
    **Stop session** cancels it and confirms the container is gone.
 6. **PR tab → Create draft PR:** review repository, branches, changed paths and checks, edit
