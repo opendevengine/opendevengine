@@ -17,6 +17,9 @@ class PlanVersionChanged(InvalidTransition):
     code='plan_version_changed'
 
 
+PINNED_REFINEMENT_INTENTS=('refine','refine_followup')
+
+
 def apply_plan_edits(base, response):
     """Allow only explicit content edits; leave execution authority server-owned."""
     if not isinstance(response,dict) or set(response)!={'edits'}:
@@ -169,9 +172,10 @@ class ConversationService:
 
     def send(self,ident,content,client_request_id,intent='answer',refinement_target=None):
         text(content); text(client_request_id,200)
-        if intent not in ('answer','plan','auto','refine'):
+        pinned_refinement=intent in PINNED_REFINEMENT_INTENTS
+        if intent not in ('answer','plan','auto',*PINNED_REFINEMENT_INTENTS):
             raise ValueError('Invalid intent.')
-        if intent=='refine':
+        if pinned_refinement:
             if not isinstance(refinement_target,dict) or set(refinement_target)!={'plan_id','version_id'}:
                 raise ValueError('Choose a saved plan version to edit.')
             for value in refinement_target.values():
@@ -188,10 +192,10 @@ class ConversationService:
                 run=dict(db.execute('SELECT * FROM answer_runs WHERE user_message_id=?',(existing['id'],)).fetchone())
                 previous=json.loads(run['generation_metadata_json'])
                 if (existing['content']!=content or previous['intent']!=intent
-                        or (intent=='refine' and previous.get('refinement_target')!=refinement_target)):
+                        or (pinned_refinement and previous.get('refinement_target')!=refinement_target)):
                     raise IdempotencyConflict('Request key reused.')
                 return self._run(run)
-            if intent=='refine':
+            if pinned_refinement:
                 self._refinement_parent(db,{'conversation_id':ident,'scope_revision':conv['scope_revision']},{'refinement_target':refinement_target})
             if db.execute("SELECT 1 FROM answer_runs WHERE conversation_id=? AND state IN ('queued','running')",(ident,)).fetchone():
                 raise InvalidTransition('Answer already active.')
@@ -203,7 +207,7 @@ class ConversationService:
                 db.execute('INSERT INTO conversation_messages (id,conversation_id,role,content,state,client_request_id,created_at) VALUES (?,?,?,?,?,?,?)',(mid,ident,role,body,state,client_request_id,now if role=='user' else now+1))
             job=self.jobs.enqueue_in_transaction(db,'ask.answer',{'run_id':rid},idempotency_key='ask:'+rid)
             metadata={'intent':intent}
-            if intent=='refine':
+            if pinned_refinement:
                 metadata.update(refinement_target=refinement_target,resolved_intent='refine')
             if intent=='auto':
                 targets=db.execute('SELECT p.id AS plan_id,v.id AS version_id FROM plans p JOIN plan_versions v ON v.id=p.latest_version_id AND v.plan_id=p.id WHERE p.conversation_id=? AND p.deleted_at IS NULL AND v.deleted_at IS NULL AND v.content_json IS NOT NULL AND v.scope_revision=? LIMIT 2',(ident,conv['scope_revision'])).fetchall()
@@ -217,7 +221,7 @@ class ConversationService:
         result={k:row[k] for k in ('id','conversation_id','user_message_id','assistant_message_id','job_id','state','error_code','scope_revision','routing_decision_id','created_at','updated_at')}
         metadata=json.loads(row['generation_metadata_json'] or '{}')
         result['intent']=metadata.get('intent')
-        if result['intent']=='auto':
+        if result['intent'] in ('auto','refine_followup'):
             result['resolved_intent']=metadata.get('resolved_intent')
         result.update(self._provenance(row))
         return result
@@ -336,7 +340,7 @@ class ConversationService:
             metadata={'intent':previous['intent']}
             if 'refinement_target' in previous:
                 metadata['refinement_target']=previous['refinement_target']
-            if metadata['intent']=='refine':
+            if metadata['intent'] in PINNED_REFINEMENT_INTENTS:
                 self._refinement_parent(db,run,metadata)
                 metadata['resolved_intent']='refine'
             if metadata['intent']=='auto' and previous.get('resolved_intent'):
@@ -454,6 +458,8 @@ class ConversationService:
             generated=self.providers.generate('planning',messages,contains_source=True,
                 cancel_event=event,purpose='planning',subject={'type':'answer_run','id':rid})
         content=apply_plan_edits(base,json.loads(generated['text']))
+        if routing_metadata.get('intent')=='refine':
+            content['user_request']=prompt
         content=self.plans.validate(content,run['conversation_id'])
         if content==base:
             raise ValueError('Refinement made no changes.')
@@ -493,7 +499,7 @@ class ConversationService:
             # Only auto requests need intent classification. Reuse the same fenced
             # refinement path, not the normal answer/plan evidence-output parser.
             explicit_metadata=json.loads(run['generation_metadata_json'])
-            if explicit_metadata.get('intent')=='refine':
+            if explicit_metadata.get('intent') in PINNED_REFINEMENT_INTENTS:
                 return self._refine_plan(job,context,event,run,prompt,scope,explicit_metadata)
             query=retrieval_query(prompt)
             decision=self.routing.route(query,run['conversation_id'],scope)

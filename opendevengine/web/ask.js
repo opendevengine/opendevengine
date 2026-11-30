@@ -203,6 +203,8 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     const threadHost = el('div'); threadHost.className = 'chat-thread'; body.append(threadHost);
     let routing = null, plans = [], stale = staleScope.get(id) || null;
     let inlineEditing = false;
+    let refinementTarget = null;
+    let retrying = false;
     const inlineHost = el('section');
     inlineHost.className = 'inline-plan-editor';
     inlineHost.setAttribute('aria-label', 'Edit saved plan in conversation');
@@ -213,7 +215,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       onViewPlan: planId => { const p = plans.find(x => x.id === planId); location.hash = `#/plans/${enc(planId)}${p?.latest ? `/${enc(p.latest)}` : ''}`; },
       onEditPrompt: planId => {
         if (token !== epoch || inlineEditing) return;
-        if (draft || planDraft || pending || sendAttempt?.conversation === id || activeRuns().length) {
+        if (draft || planDraft || pending || retrying || sendAttempt?.conversation === id || activeRuns().length) {
           say('Finish or resolve the current message before editing the prompt.');
           return;
         }
@@ -261,18 +263,21 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         draw();area.focus();
       },
       onRefinePrompt: planId => {
-        if (token !== epoch || inlineEditing || pending || activeRuns().length) return;
+        if (token !== epoch || inlineEditing || pending || retrying || sendAttempt?.conversation === id || activeRuns().length) return;
         const eligible = plans.filter(p => p.prompt && p.latest && stale?.planId !== p.id);
         if (eligible.length !== 1 || eligible[0].id !== planId) {
           say('More than one saved task may match. Open the intended version under Details & history.');
           return;
         }
-        say('Describe the changes you want in the message box. The assistant will update the saved plan.');
+        const plan = eligible[0];
+        refinementTarget = {plan_id: plan.id, version_id: plan.latest};
+        composerGate?.();
+        say(`Describe the changes you want to make to version ${plan.version} in the message box.`);
         composer.focus();
       },
       onEditPlan: async planId => {
         if (token !== epoch || inlineEditing) return;
-        if (draft || planDraft || pending || sendAttempt?.conversation === id || activeRuns().length) {
+        if (draft || planDraft || pending || retrying || sendAttempt?.conversation === id || activeRuns().length) {
           say('Finish or resolve the current message before editing a saved plan.');
           return;
         }
@@ -347,7 +352,21 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         } catch (error) { if (token === epoch) say(`Couldn't start session: ${String(error.message || error).replaceAll('_', ' ')}. Retry Start session or open the plan to review its settings.`); }
       },
       onRegenerate: () => { if (inlineEditing) return; if (composer.value.trim()) return composer.submit('plan'); say('Describe the change, then choose Regenerate to make a new version with the current repositories.'); composer.focus(); },
-      onRetry: async runId => { if (inlineEditing) { say('Save or discard plan edits before retrying.'); return; } try { await request(`/api/answer-runs/${enc(runId)}/retry`, 'POST', {}); if (token === epoch) { await load(); composerHandle?.focus(); } } catch (error) { if (token === epoch) say(error); } },
+      onRetry: async runId => {
+        if (inlineEditing) { say('Save or discard plan edits before retrying.'); return; }
+        if (retrying || pending) return;
+        retrying = true;
+        draw();
+        try {
+          await request(`/api/answer-runs/${enc(runId)}/retry`, 'POST', {});
+          if (token === epoch) { await load(); composerHandle?.focus(); }
+        } catch (error) {
+          if (token === epoch) say(error);
+        } finally {
+          retrying = false;
+          if (token === epoch) draw();
+        }
+      },
       onPickRoute: async repositoryId => {
         const keep = {routing, pendingQuestion};
         try {
@@ -360,7 +379,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       },
       onChooseRepos: () => [...composer.root.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Add repositories')?.click(),
     };
-    const draw = () => renderThread(threadHost, {now: Date.now(), messages: c.messages || [], runs: c.runs || [], plans, routing, scopeEvents: events, staleScopeSincePlan: stale, editingPlan: inlineEditing, editDisabled: pending || activeRuns().length > 0}, handlers);
+    const draw = () => renderThread(threadHost, {now: Date.now(), messages: c.messages || [], runs: c.runs || [], plans, routing, scopeEvents: events, staleScopeSincePlan: stale, editingPlan: inlineEditing, editDisabled: pending || retrying || activeRuns().length > 0}, handlers);
     let pendingQuestion = null;
     // Sends the question that waited for repositories as it reads now: edited text wins, cleared text sends nothing.
     async function resumePending() {
@@ -391,7 +410,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     async function send(content, intent, refinementTarget = null) {
       if (inlineEditing && !(intent==='refine' && refinementTarget)) throw new Error('Save or discard plan edits before sending.');
       // A skipped send must throw: the composer treats a normal return as sent and clears the text.
-      if(pending)throw new Error('Still sending the previous question.');
+      if(pending || retrying)throw new Error('Still submitting the previous request.');
       if(token!==epoch || !content.trim())return;
       // Preserve the original intent of a persisted uncertain submission.
       if(intent==='auto' && sendAttempt?.conversation===id
@@ -399,7 +418,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         intent=sendAttempt.intent;
         refinementTarget=sendAttempt.refinement_target ?? null;
       }
-      if (!(c.repository_ids || []).length) {
+      if (!refinementTarget && !(c.repository_ids || []).length) {
         const r = await request('/api/route', 'POST', {prompt: content, conversation_id: id, pinned_repository_ids: []}); if (token !== epoch) return;
         const status = r.status ?? r.state;
         routing = {state: status, candidates: (r.candidates || []).filter(x => status !== 'resolved' || (r.selected_repository_ids || []).includes(x.repository_id))};
@@ -415,6 +434,9 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         await request(`/api/conversations/${enc(id)}/messages`,'POST',{content,intent,client_request_id:sendAttempt.client_request_id,...(refinementTarget?{refinement_target:refinementTarget}:{})});
       } catch(error) {
         if(error.status>=400 && error.status<500){sendAttempt=null;persistAttempt();renderPending();}
+        if (intent === 'refine_followup' && error.code === 'plan_version_changed') {
+          throw new Error('The saved prompt changed. Reload the conversation and review the latest version before refining.');
+        }
         throw error;
       } finally {pending=false;}
       sendAttempt=null;persistAttempt();renderPending();
@@ -429,7 +451,9 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       initialText: sendAttempt?.conversation === id ? sendAttempt.content : null,
       actions: [{label: 'Send', intent: 'auto', variant: 'primary'}],
       onInput: text => { draft = Boolean(text.trim()); },
-      onSend: ({text, intent}) => send(text, intent),
+      onSend: ({text, intent}) => refinementTarget && intent === 'auto'
+        ? send(text, 'refine_followup', refinementTarget)
+        : send(text, intent),
       onScopeChange: async ids => {
         await scopeTo(ids);
         if (token !== epoch || !pendingQuestion || !ids.length) return;
@@ -451,7 +475,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     composerGate = () => {
       if (token === epoch && roleSettings) {
         gateModels(composer, roleSettings,
-          sendAttempt?.conversation === id ? sendAttempt.intent : 'auto');
+          sendAttempt?.conversation === id ? sendAttempt.intent : refinementTarget ? 'refine_followup' : 'auto');
       }
     };
     modelRoles.then(settings => {
@@ -494,7 +518,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     const missing = [['answer', 'ask', 'answering questions'], ['plan', 'planning', 'planning']]
       .filter(([, role]) => settings?.roles?.[role]?.status === 'unassigned');
     const unavailable = missing.map(([intent]) => intent);
-    const required = pendingIntent === 'auto' ? 'answer' : pendingIntent === 'refine' ? 'plan' : pendingIntent;
+    const required = pendingIntent === 'auto' ? 'answer' : ['refine', 'refine_followup'].includes(pendingIntent) ? 'plan' : pendingIntent;
     if (unavailable.includes(required)) unavailable.push('auto');
     composer.setUnavailable(unavailable, {
       message: `No model is set for ${missing.map(([, , words]) => words).join(' or ')}.`,

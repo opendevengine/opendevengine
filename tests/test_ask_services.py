@@ -14,6 +14,7 @@ from opendevengine.platform.worker import Worker, JobContext, JobInterrupted
 from opendevengine.platform.errors import InvalidTransition, IdempotencyConflict, LeaseLost, StorageBusy
 from opendevengine.providers import ProviderService, TransportResponse
 from opendevengine.indexing import IndexService
+from opendevengine.sessions.prompt import build_prompt
 
 
 class Transport:
@@ -548,12 +549,20 @@ class AskTests(unittest.TestCase):
         self.assertEqual(self.plans.get(plan['id'])['version']['version'],1)
 
     def test_explicit_prompt_edit_targets_exact_plan_without_classifier(self):
-        first=self._refinement_fixture()
+        original=copy.deepcopy(self.content)
+        removed='Preserve all confirmation messages'
+        original['user_request']+='\n'+removed
+        original['validation'][0]['approved']=True
+        first=self.plans.create(self.conv,original)
         other=self._refinement_fixture()
         parent=first['version']
         target={'plan_id':first['id'],'version_id':parent['id']}
         edited='Revised goal\n\n- Use exponential backoff'
-        self.transport.output={'edits':[{'section':'goal','op':'replace','value':'Revised goal'},{'section':'requirements','op':'append','value':'Use exponential backoff'}]}
+        self.transport.output={'edits':[
+            {'section':'goal','op':'replace','value':'Revised goal'},
+            {'section':'requirements','op':'remove','index':0},
+            {'section':'requirements','op':'append','value':'Use exponential backoff'},
+        ]}
         run=self.service.send(self.conv,edited,'direct-edit',intent='refine',refinement_target=target)
         self.work()
         self.assertEqual(self.service.get_run(run['id'])['state'],'completed')
@@ -561,6 +570,14 @@ class AskTests(unittest.TestCase):
         latest=self.plans.get(first['id'])['version']
         self.assertEqual(latest['parent_version_id'],parent['id'])
         self.assertEqual(latest['content']['goal'],'Revised goal')
+        self.assertIn(removed,parent['content']['user_request'])
+        self.assertEqual(latest['content']['user_request'],edited)
+        self.assertFalse(latest['content']['validation'][0]['approved'])
+        prompt,error=build_prompt(latest['content'],plan_version_id=latest['id'],
+            content_hash=latest['content_hash'],repository_name='mail-worker',base_sha=self.revision)
+        self.assertIsNone(error)
+        self.assertIn('User request: '+edited,prompt)
+        self.assertNotIn(removed,prompt)
         self.assertEqual(latest['content']['publication'],parent['content']['publication'])
         self.assertEqual(latest['content']['execution_context'],parent['content']['execution_context'])
         self.assertEqual(self.plans.get(other['id'])['version']['id'],other['version']['id'])
@@ -568,6 +585,26 @@ class AskTests(unittest.TestCase):
         with self.assertRaises(Exception) as conflict:
             self.service.send(self.conv,edited,'direct-edit',intent='refine',refinement_target={'plan_id':other['id'],'version_id':other['version']['id']})
         self.assertEqual(getattr(conflict.exception,'code',None),'idempotency_conflict')
+
+    def test_pinned_followup_applies_incremental_edits_and_reconciles_the_same_request(self):
+        plan=self._refinement_fixture()
+        parent=plan['version']
+        target={'plan_id':plan['id'],'version_id':parent['id']}
+        request={'intent':'refine_followup','refinement_target':target}
+        self.transport.output=self._refinement_response()
+        run=self.service.send(self.conv,'Add exponential backoff','followup',**request)
+        self.work()
+        saved=self.service.get_run(run['id'])
+        self.assertEqual((saved['state'],saved['resolved_intent']),('completed','refine'))
+        self.assertEqual(self.transport.calls,1)
+        latest=self.plans.get(plan['id'])['version']
+        self.assertEqual(latest['parent_version_id'],parent['id'])
+        self.assertEqual(latest['content']['user_request'],parent['content']['user_request'])
+        self.assertIn('Use exponential backoff',latest['content']['requirements'])
+        self.assertEqual(self.service.send(self.conv,'Add exponential backoff','followup',**request)['id'],run['id'])
+        with self.assertRaises(InvalidTransition) as conflict:
+            self.service.send(self.conv,'Add exponential backoff','new-followup',**request)
+        self.assertEqual(conflict.exception.code,'plan_version_changed')
 
     def test_explicit_prompt_edit_rejects_stale_parent_before_queueing(self):
         plan=self._refinement_fixture()
