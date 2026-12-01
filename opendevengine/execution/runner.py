@@ -27,7 +27,7 @@ import time
 
 __all__ = [
     'DEFAULT_LIMITS', 'LIMIT_BOUNDS', 'DockerRunner', 'RunnerError', 'RunnerHandle',
-    'compare_snapshots', 'validate_relative_path', 'validate_limits', 'run_bounded',
+    'compare_snapshots', 'validate_relative_path', 'validate_limits', 'validate_context', 'run_bounded',
     'parse_workspace_tar', 'discover_docker_binary',
 ]
 
@@ -214,6 +214,11 @@ def _context_size(context, limits):
     if limits['memory_mib'] * 1024 * 1024 < (limits['workspace_mib'] + limits['tmp_mib'] + 64) * 1024 * 1024 + size:
         raise RunnerError('limit_exceeded', 'context exceeds memory headroom')
     return size, files
+
+
+def validate_context(context, limits):
+    """Apply the provisioning budget to candidate read-only context without a runner."""
+    _context_size(context, limits)
 
 
 # ------------------------------------------------------- bounded subprocesses

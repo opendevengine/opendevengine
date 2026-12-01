@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reusable skills · OpenDevEngine</title>
+<meta name="description" content="Save reusable instructions, choose exact revisions in Ask, and review sharing before starting a coding session.">
+<link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header class="topbar"><a class="brand" href="../index.html"><span class="mark" aria-hidden="true">/</span>OpenDevEngine</a>
+<nav aria-label="Primary"><a href="index.html">Documentation</a><a href="https://github.com/opendevengine/opendevengine">GitHub <span aria-hidden="true">↗</span></a>
+</nav>
+</header>
+<div class="docs-layout">
+<aside class="sidebar">
+<nav aria-label="Documentation">
+<p class="eyebrow">User manual</p><a href="index.html">Overview</a><a href="getting-started.html">Getting started</a><a href="github.html">GitHub connection</a><a href="indexing.html">Repository indexing</a><a href="asking.html">Asking and planning</a><a href="skills.html" aria-current="page">Reusable skills</a><a href="sessions.html">Implementation sessions</a><a href="pull-requests.html">Pull requests</a><a href="models.html">Models and providers</a><a href="configuration.html">Configuration and data</a><a href="troubleshooting.html">Troubleshooting</a><a href="security.html">Security model</a><a href="faq.html">FAQ and limitations</a>
+</nav>
+</aside>
+<main id="main" tabindex="-1">
+<article>
+<header class="page-intro">
+<p class="eyebrow">Documentation / Reusable skills</p>
+<h1>Reusable skills</h1>
+<p class="lead">Save plain-text instructions you want to use again, such as a review checklist or a coding convention.</p>
+</header>
+<h2 id="create">Save a skill</h2>
+<ol>
+<li>Open <strong>Settings → Customizations</strong> and choose <strong>New skill</strong>.</li>
+<li>Enter a title and instructions, then choose <strong>Save skill</strong>.</li>
+<li>To make a change, open the skill and choose <strong>Save new revision</strong> when you finish editing. Choose <strong>Previous revision</strong> to inspect an earlier version.</li>
+</ol>
+<p>The skill library lives in your local workspace and persists across restarts when you use <code>--data-dir</code>. Keep credentials out of skill text. The editor rejects recognizable credentials, and detection is incomplete.</p>
+
+<h2 id="ask">Attach skills in Ask</h2>
+<ol>
+<li>Open <strong>Skills</strong> beside the message composer and choose a saved skill.</li>
+<li>Read the preview. Use <strong>Previous revision</strong> if you need an earlier version, then select <strong>Attach this revision</strong>.</li>
+<li>Repeat for any other skills this message needs, review the sharing options and choose <strong>Send</strong>.</li>
+</ol>
+<p>Ask can use the attached revisions when answering, drafting a plan or refining one. It treats skill text as reference material. Ask never executes repository commands or edits files, and the model that classifies your request receives no skill text.</p>
+<p>A refinement of a skill-informed plan requires the same pinned revisions. A new Send can reuse earlier skill-informed replies when you attach the revisions those replies used. A retry reuses the original Send’s revisions and sharing approval.</p>
+
+<h2 id="sharing">Approve remote sharing</h2>
+<p>For a trusted Local provider, choose the revisions you want to send. For a remote provider, turn off <strong>Keep everything on this computer</strong>, enable source sharing for that provider and check <strong>Share with</strong> for the destination you approve for this Send. These checks apply even to skill text that contains no repository code. Ask may choose between the answers and planning models. Review both destinations when they differ.</p>
+<p>Approval is tied to the provider version and destination you reviewed. If either changes, review the settings and send again. See <a href="models.html">Models and providers</a> for provider setup.</p>
+
+<h2 id="sessions">Use the pinned revisions in a session</h2>
+<p>Review <strong>Pinned skills</strong> in the saved plan’s execution preflight under <strong>Execution and publication</strong>. Use <strong>Manual draft PR</strong> as the publication policy. When you choose <strong>Start session</strong> or <strong>Retry as a new attempt</strong>, confirm sharing the exact revisions with the displayed coding destination. Approval is tied to that coding profile version. The profile’s source-sharing permission and the workspace privacy setting also apply.</p>
+<p>The coding agent reads the skill files from read-only <code>/context</code> inside the network-free container. The initial session prompt lists their references. The staged files stay separate from the writable repository copy and the draft PR’s changed-file list. The external coding model can receive the skill text the agent reads. Review the diff for changes based on skill text before choosing <strong>Publish draft PR</strong>.</p>
+
+<h2 id="limits">Limits</h2>
+<ul>
+<li>Up to four skill revisions per Send, with one revision per skill.</li>
+<li>Up to 8 KiB of UTF-8 text per skill and 120 UTF-8 bytes for its single-line title.</li>
+<li>Up to 16 KiB for the combined skill block per Send, including titles and serialized formatting. The model’s available context may impose a smaller limit.</li>
+<li>Skills in sessions count against the execution profile’s read-only context limits.</li>
+</ul>
+
+<h2 id="delete">Delete a skill and revoke use</h2>
+<p>In <strong>Settings → Customizations</strong>, open the skill and choose <strong>Delete skill</strong>. This removes every revision from the library. New requests that reference a deleted or mismatched revision are blocked, including retries. Active sessions using that revision stop, and source-bearing views for affected sessions become unavailable. Saving a new revision keeps earlier revisions available for existing pins.</p>
+<p>SQLite may retain deleted bytes in free pages or its write-ahead log (WAL). Deletion from the app is logical removal. Backups and text already sent to a provider have separate retention.</p>
+<nav class="page-next" aria-label="Continue reading"><a href="asking.html">← Asking and planning</a><a href="sessions.html">Implementation sessions →</a>
+</nav>
+</article>
+</main>
+</div>
+<footer>
+<p>OpenDevEngine · Early release 0.1 · Runs on your computer.</p><a href="../docs/security.html">Security model</a><a href="https://github.com/opendevengine/opendevengine">Source on GitHub</a>
+</footer>
+</body>
+</html>

@@ -1,7 +1,7 @@
 import { limitsText } from "./sessions.js";
 import { createComposer } from "./composer.js";
 import { errorWords, renderThread } from "./thread.js";
-import { renderPlanDocument, renderBaseAdvanced } from "./plan-view.js";
+import { renderPlanDocument, renderBaseAdvanced, reviewSessionSkillShare, skillRevisionLabel } from "./plan-view.js";
 import { rememberRepositories } from "./repo-source.js";
 import { relativeTime } from "./ui.js";
 import { openSource } from "./code-viewer.js";
@@ -329,6 +329,10 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           if (v.readiness?.state !== 'ready') throw new Error('Readiness changed. Open the plan and review what needs fixing.');
           if (p.latest && (v.id !== p.latest || (fresh.latest_version_id && fresh.latest_version_id!==v.id))) throw new Error('Plan version changed. Reload the conversation before starting.');
           if (!v.id || !v.content_hash) throw new Error('Plan details unavailable. Open the saved plan and try again.');
+          const skillShare = reviewSessionSkillShare({
+            ...v.readiness.execution, skills: v.readiness.execution?.skills || v.generation?.skill_pins,
+          }, 'start this session');
+          if (skillShare === null) return;
           if (!launchKeys.has(v.id)) {
             let key; try { key = window.sessionStorage?.getItem(`ask-launch-${v.id}`); } catch {}
             key ||= globalThis.crypto.randomUUID(); launchKeys.set(v.id, key);
@@ -337,7 +341,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           const launch = async (acknowledged_base) => {
             if (token !== epoch) return;
             if (inlineEditing || draft || planDraft || pending || activeRuns().length) throw new Error('Save edits before starting.');
-            const result = await request('/api/sessions', 'POST', {plan_version_id:v.id, content_hash:v.content_hash, idempotency_key:launchKeys.get(v.id), ...(acknowledged_base ? {acknowledged_base} : {})});
+            const result = await request('/api/sessions', 'POST', {plan_version_id:v.id, content_hash:v.content_hash, idempotency_key:launchKeys.get(v.id), ...(acknowledged_base ? {acknowledged_base} : {}), ...(skillShare ? {skill_share: skillShare} : {})});
             if (!result.session_id) throw new Error('Session outcome unknown. Retry Start session to reconcile.');
             launchKeys.delete(v.id); try { window.sessionStorage?.removeItem(`ask-launch-${v.id}`); } catch {}
             if (token !== epoch) return;
@@ -638,6 +642,12 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     if(execution){
       executionBox.append(el('p',`Profile ${execution.profile_id || 'unknown'} · Immutable version ${execution.profile_version_id || 'unknown'}`),el('p',`Image ${execution.image_id || 'unknown'} · CLI ${execution.cli_version || 'unknown'} · Destination ${destinationText(execution.destination)}`),el('p',limitsText(execution.limits)),el('p',`Verified capabilities: ${Object.entries(execution.capabilities || {}).filter(([,value])=>value===true).map(([key])=>key.replaceAll('_',' ')).join(', ') || 'none reported'}`));
     }else executionBox.append(el('p','Execution preflight is unavailable. Review server readiness below; configure and test an execution profile in Settings.'));
+    const skillPins = execution?.skills || v.generation?.skill_pins || [];
+    if (skillPins.length) {
+      const list = el('ul');
+      for (const pin of skillPins) list.append(el('li', skillRevisionLabel(pin)));
+      executionBox.append(el('h5', 'Pinned skills'), list);
+    }
     executionBox.append(consentLine);impl.append(executionBox);
     if(execution?.profile_version_id)request(`/api/execution-profile-versions/${enc(execution.profile_version_id)}`).then(record=>{if(token!==epoch)return;if(record.id!==execution.profile_version_id||!record.config)throw new Error('Pinned profile evidence unavailable.');displayedProfile={id:record.id,image:record.config.image,allow_external_source:record.config.allow_external_source,profile_deleted:record.profile_deleted};profileEvidenceReady=true;consentLine.textContent=`Source consent: ${record.config.allow_external_source===true?'explicitly allowed for this external coding model':'disabled'} · Profile image ${record.config.image || 'unknown'}`;if(planStart){planStart.dataset.evidence='true';planStart.disabled=planDraft||v.readiness.state!=='ready';}},()=>{if(token===epoch)consentLine.textContent='Pinned profile evidence unavailable. Reload before starting.';});
     const edited=structuredClone(c); const readers=[];
@@ -686,15 +696,17 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       const fresh=await request(`/api/plans/${enc(id)}?version_id=${enc(v.id)}`);if(token!==epoch)return;
       if(draft || planDraft)throw new Error('Save edits before starting.');
       if(fresh.version.readiness.state!=='ready'||fresh.version.content_hash!==v.content_hash)throw new Error('Readiness changed; reload the saved version.');
-      const projection = x => x ? {profile_id:x.profile_id,profile_version_id:x.profile_version_id,image_id:x.image_id,cli_version:x.cli_version,destination:x.destination,allow_external_source:x.allow_external_source,limits:x.limits,capabilities:x.capabilities} : null;
+      const projection = x => x ? {profile_id:x.profile_id,profile_version_id:x.profile_version_id,image_id:x.image_id,cli_version:x.cli_version,destination:x.destination,allow_external_source:x.allow_external_source,limits:x.limits,capabilities:x.capabilities,skill_share:x.skill_share} : null;
       if(JSON.stringify(projection(fresh.version.readiness.execution))!==JSON.stringify(projection(execution)))throw new Error('Execution settings changed. Reload this saved version to review the exact profile version, image, destination and source consent before starting.');
       if(displayedProfile){const record=await request(`/api/execution-profile-versions/${enc(execution.profile_version_id)}`);if(token!==epoch)return;const now={id:record.id,image:record.config?.image,allow_external_source:record.config?.allow_external_source,profile_deleted:record.profile_deleted};if(JSON.stringify(now)!==JSON.stringify(displayedProfile))throw new Error('Execution source consent changed. Reload and review before starting.');}
       if(draft || planDraft)throw new Error('Save edits before starting.');
+      const skillShare = reviewSessionSkillShare({...execution, skills: skillPins}, 'start this session');
+      if (skillShare === null) return;
       if(!launchKeys.has(v.id)){let key;try{key=window.sessionStorage?.getItem(`ask-launch-${v.id}`);}catch{}key ||= globalThis.crypto.randomUUID();launchKeys.set(v.id,key);try{window.sessionStorage?.setItem(`ask-launch-${v.id}`,key);}catch{}}
       const launch = async (acknowledged_base) => {
         if(token!==epoch)return;
         if(draft || planDraft)throw new Error('Save edits before starting.');
-        const result=await request('/api/sessions','POST',{plan_version_id:v.id,content_hash:v.content_hash,idempotency_key:launchKeys.get(v.id),...(acknowledged_base ? {acknowledged_base} : {})});
+        const result=await request('/api/sessions','POST',{plan_version_id:v.id,content_hash:v.content_hash,idempotency_key:launchKeys.get(v.id),...(acknowledged_base ? {acknowledged_base} : {}),...(skillShare ? {skill_share: skillShare} : {})});
         if(token!==epoch)return;if(!result.session_id)throw new Error('Session outcome unknown. Retry Start with the same saved version to reconcile.');location.hash=`#/sessions/${enc(result.session_id)}`;
       };
       try { await launch(); } catch(e){if(e.code==='base_advanced'){
