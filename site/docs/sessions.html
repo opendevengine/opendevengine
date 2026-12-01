@@ -16,7 +16,7 @@
 <div class="docs-layout">
 <aside class="sidebar">
 <nav aria-label="Documentation">
-<p class="eyebrow">User manual</p><a href="index.html">Overview</a><a href="getting-started.html">Getting started</a><a href="github.html">GitHub connection</a><a href="indexing.html">Repository indexing</a><a href="asking.html">Asking and planning</a><a href="sessions.html" aria-current="page">Implementation sessions</a><a href="pull-requests.html">Pull requests</a><a href="models.html">Models and providers</a><a href="configuration.html">Configuration and data</a><a href="troubleshooting.html">Troubleshooting</a><a href="security.html">Security model</a><a href="faq.html">FAQ and limitations</a>
+<p class="eyebrow">User manual</p><a href="index.html">Overview</a><a href="getting-started.html">Getting started</a><a href="github.html">GitHub connection</a><a href="indexing.html">Repository indexing</a><a href="asking.html">Asking and planning</a><a href="skills.html">Reusable skills</a><a href="sessions.html" aria-current="page">Implementation sessions</a><a href="pull-requests.html">Pull requests</a><a href="models.html">Models and providers</a><a href="configuration.html">Configuration and data</a><a href="troubleshooting.html">Troubleshooting</a><a href="security.html">Security model</a><a href="faq.html">FAQ and limitations</a>
 </nav>
 </aside>
 <main id="main" tabindex="-1">
@@ -41,6 +41,7 @@
 <p>The profile version, including its chosen model and limits, is pinned when a session starts. Editing defaults does not change a running session.</p>
 <h2 id="run">Start and supervise</h2>
 <p>Enable both repository switches, generate a ready plan and select <strong>Start session</strong>. Follow activity, file changes, the diff and validation results. Send guidance within the recorded scope; follow-ups cannot grant new repository access. Passed, failed and not-run checks are different outcomes. Completion alone does not mean every check passed.</p>
+<p>For plans that use <a href="skills.html#sessions">pinned skills</a>, review the revisions and confirm sharing with the coding destination before starting or retrying.</p>
 <h2 id="boundary">Understand the boundary</h2>
 <p>The repository copy and commands live in a container with <code>--network none</code>, dropped capabilities, a read-only root filesystem and resource limits. Claude Code runs on the host in an empty private temporary directory, with built-in tools, hooks, plugins, settings, memory and slash commands disabled. It acts through brokered tools into the container and uses your own login to contact Anthropic. Read the <a href="security.html">security model</a>.</p>
 <h2 id="recovery">Stop, retry and recover</h2>
@@ -48,7 +49,7 @@
 <h2 id="purge">Delete retained session content</h2>
 <p>For a finished session, <strong>Delete session content</strong> purges local events, guidance, diffs, checkpoints and validation output. Minimal identity, base commit and PR linkage remain. An in-progress publication blocks purge. Plans and repository indexes have separate retention controls; GitHub PRs and backups are unaffected.</p>
 <p>Next: <a href="pull-requests.html">review and publish a draft PR</a>.</p>
-<nav class="page-next" aria-label="Continue reading"><a href="asking.html">← Asking and planning</a><a href="pull-requests.html">Pull requests →</a>
+<nav class="page-next" aria-label="Continue reading"><a href="skills.html">← Reusable skills</a><a href="pull-requests.html">Pull requests →</a>
 </nav>
 </article>
 </main>

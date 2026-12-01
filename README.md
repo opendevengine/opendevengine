@@ -12,7 +12,7 @@ keeps your source on your machine unless you explicitly opt a model in.
 
 > **Status: early release (0.1).** The connect → ask → plan → session → draft PR flow
 > works end to end with GitHub, Ollama or OpenAI-compatible models, Docker and the
-> Claude Code CLI. Reusable skills, plugins and memory are planned and not built yet.
+> Claude Code CLI. Reusable skills are available in Ask and implementation sessions.
 > See [CHANGELOG.md](CHANGELOG.md) and the [roadmap](#roadmap).
 
 ## What it does
@@ -102,6 +102,18 @@ unless you change them under **More jobs**. Coding uses Claude for now; Codex fo
 planned. Connection tests send synthetic content only. Older model profiles and the coding
 agent's own settings remain under **Advanced**.
 
+## Reusable skills
+
+A skill is a plain-text instruction you can reuse, such as a review checklist. Create
+one in **Settings → Customizations**. Each edit saves a new revision. In **Ask**,
+open **Skills**, preview the revision you want and attach it before **Send**.
+
+Remote models require approval for that Send and destination, in addition to the
+existing source-sharing settings. To start or retry a session from a skill-informed
+plan, approve sharing its pinned revisions with the coding model. The agent reads
+them from read-only `/context`, and you review the diff before publishing a draft PR.
+The [skills guide](site/docs/skills.html) covers limits, revisions and deletion.
+
 ## Implementation sessions and draft pull requests
 
 Finished sessions offer **Delete session content**; local content is purged while minimal identity and GitHub PRs remain.
@@ -188,7 +200,7 @@ See [SECURITY.md](SECURITY.md) for the full model and how to report a vulnerabil
 | M0 | Durable local storage, jobs, secrets, navigation | Done |
 | M1 | GitHub discovery, hybrid indexing, routing, providers, Ask and versioned plans | Done |
 | M2 | Container sessions, Claude Code adapter, diffs and checks, draft PRs, recovery | Done |
-| M3 | User skills, approved plugins/MCP tools, scoped memory | Planned |
+| M3 | User skills, approved plugins/MCP tools, scoped memory | In progress |
 | M4 | More coding-agent adapters (Codex CLI first), richer cross-repository execution | Planned |
 
 ## Development
