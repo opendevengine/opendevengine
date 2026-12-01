@@ -1,4 +1,6 @@
 """Local, revisioned skill text. This library has no execution or model access."""
+import hashlib
+import json
 import re
 
 from .platform.clock import new_id, now_ms
@@ -58,6 +60,11 @@ class SkillLibrary:
         return {'items': items, 'next_cursor': items[-1]['id'] if len(rows) > limit else None}
 
     @staticmethod
+    def _with_digest(item):
+        content = json.dumps([item['title'], item['text']], ensure_ascii=False)
+        return {**item, 'digest': hashlib.sha256(content.encode('utf-8')).hexdigest()}
+
+    @staticmethod
     def _get(db, ident, revision):
         if not _ITEM_ID.fullmatch(ident):
             raise NotFound('Skill unavailable.')
@@ -75,7 +82,11 @@ class SkillLibrary:
 
     def get(self, ident, *, revision=None):
         with self.store.read() as db:
-            return self._get(db, ident, revision)
+            return self.read_revision(db, ident, revision)
+
+    @classmethod
+    def read_revision(cls, db, ident, revision):
+        return cls._with_digest(cls._get(db, ident, revision))
 
     def create(self, *, title, text):
         title, text = _skill_text(title, text)
@@ -91,8 +102,8 @@ class SkillLibrary:
             INSERT INTO customization_revisions (item_id, revision, title, text, created_at)
             VALUES (?, ?, ?, ?, ?)
         ''', (ident, revision, title, text, now))
-        return {'id': ident, 'kind': 'skill', 'revision': revision, 'title': title,
-                'text': text, 'updated_at': now}
+        return SkillLibrary._with_digest({'id': ident, 'kind': 'skill', 'revision': revision,
+                                         'title': title, 'text': text, 'updated_at': now})
 
     def _require_current(self, db, ident, expected_revision):
         _validate_revision(expected_revision)

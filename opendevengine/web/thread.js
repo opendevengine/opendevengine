@@ -14,6 +14,11 @@ const ERROR_WORDS = {
   source_unavailable: "the repository source is no longer available",
   cancelled: "it was cancelled",
   plan_version_changed: "the saved plan changed. Review its latest version and send a new request",
+  skill_unavailable: "A selected skill revision is unavailable or has changed. Review the selection and send again.",
+  skill_selection_required: "Attach the same skill revisions used by this plan before refining it.",
+  skill_share_required: "Approve sharing with the selected model destination and send again.",
+  skill_context_overflow: "The selected skills do not fit in the model context. Choose fewer or shorter skill revisions.",
+  provider_target_changed: "The model destination changed. Review the destination and send again.",
 };
 const DONE = new Set(["complete", "completed", "failed", "cancelled"]);
 

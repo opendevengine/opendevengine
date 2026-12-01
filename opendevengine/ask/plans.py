@@ -148,7 +148,14 @@ class PlanService:
         if source!='manual':
             # Only the user's own edits can approve a validation command to run as shell.
             content={**content,'validation':[{**item,'approved':False} for item in content['validation']]}
-        number=1 if parent is None else one(db,'plan_versions',parent)['version']+1
+        generation=dict(generation or {})
+        number=1
+        if parent is not None:
+            parent_row=one(db,'plan_versions',parent)
+            number=parent_row['version']+1
+            inherited=json.loads(parent_row['generation_json']).get('skill_pins')
+            if inherited:
+                generation.setdefault('skill_pins',inherited)
         ident=new_id('pv'); now=self.clock(); canonical=encode(content)
         db.execute('INSERT INTO plan_versions (id,plan_id,version,parent_version_id,scope_revision,content_json,content_hash,source,profile_version_id,generation_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',(ident,plan_id,number,parent,scope_revision,canonical,hashlib.sha256(canonical.encode()).hexdigest(),source,profile,encode(generation or {}),now))
         db.execute('UPDATE plans SET latest_version_id=?,title=?,updated_at=? WHERE id=?',(ident,content['goal'][:200],now,plan_id))
@@ -177,6 +184,8 @@ class PlanService:
         c=version['content']; reasons=[]; warnings=[]; freshness={}; execution=None
         if c is None:
             return dict(state='draft',blocking_reasons=['deleted'],warnings=[],source_freshness={})
+        if version['generation'].get('skill_pins'):
+            reasons.append('skill_plan_ask_only')
         if plan['conversation_id']:
             with self.store.read() as db:
                 conv=one(db,'conversations',plan['conversation_id'])

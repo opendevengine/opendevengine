@@ -33,6 +33,7 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/context.js": ("context.js", "text/javascript; charset=utf-8"),
     "/ask.js": ("ask.js", "text/javascript; charset=utf-8"),
+    "/ask-skills.js": ("ask-skills.js", "text/javascript; charset=utf-8"),
     "/sessions.js": ("sessions.js", "text/javascript; charset=utf-8"),
     "/shell.js": ("shell.js", "text/javascript; charset=utf-8"),
     "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),

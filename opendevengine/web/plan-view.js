@@ -14,6 +14,7 @@ const READINESS = {
   citation_unavailable: () => "Some cited source is no longer available.",
   snapshot_unavailable: () => "The indexed snapshot for this plan is no longer available.",
   execution_preflight_failed: () => "The execution check failed. Test the execution profile in Settings.",
+  skill_plan_ask_only: () => "This skill-informed plan is available in Ask. Sessions require a separate skill-sharing approval.",
 };
 const WARNINGS = {
   source_stale: "The repository has changed since it was indexed.",

@@ -806,6 +806,11 @@ dialog.modal::backdrop { background: #05060899; }
 .composer-v2:focus-within { border-color: var(--accent); }
 .composer-row { display: flex; align-items: center; gap: var(--space-2); }
 .composer-chips { flex: 1; display: flex; flex-wrap: wrap; gap: 6px; }
+.ask-skills { width: min(100%, 760px); margin: 0 auto var(--space-2); }
+.ask-skills-panel, .ask-skills fieldset { padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); }
+.ask-skills-list { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.ask-skills fieldset label { display: block; }
+.ask-skills pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow: auto; }
 .composer-spacer { flex: 1; }
 .composer-plus { width: 30px; min-height: 30px; padding: 0; border: 1px solid var(--line); font-size: 17px; color: var(--text); }
 .chip-repo { display: inline-flex; align-items: center; gap: 2px; padding: 1px 2px 1px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); font-size: 12px; }

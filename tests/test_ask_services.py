@@ -8,6 +8,8 @@ import threading
 import unittest
 from unittest.mock import patch
 from opendevengine.ask import RoutingService, PlanService, ConversationService
+from opendevengine.ask.skills import SkillSelectionRequired, SkillUnavailable
+from opendevengine.customizations import SkillLibrary
 from opendevengine.platform.db import Store
 from opendevengine.platform.jobs import JobQueue
 from opendevengine.platform.worker import Worker, JobContext, JobInterrupted
@@ -61,6 +63,189 @@ class AskTests(unittest.TestCase):
         self.index.vectors.close(); self.store.close(); self.tmp.cleanup()
     def work(self):
         Worker(self.jobs,{'ask.answer':self.service.run_answer},worker_id='answer').run_once()
+
+    def _skill(self, content='Start with the confirmation flow.'):
+        item = SkillLibrary(self.store).create(title='Review guide', text=content)
+        return {key: item[key] for key in ('id', 'revision', 'digest')}
+
+    def _prompt_payloads(self):
+        return [json.loads(json.loads(request.body)['messages'][1]['content'])
+                for request in self.transport.requests]
+
+    def test_skills_are_attributed_in_answer_and_excluded_from_classifier(self):
+        marker = 'Use a distinctive explanation.'
+        pin = self._skill(marker)
+        self.transport.output = {'answer':'The answer is unknown. Distinctive explanation.', 'citation_ids':[]}
+        first = self.service.send(self.conv, 'Explain confirmation', 'skill-first', skill_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(first['id'])['state'], 'completed')
+        messages = self.service.get(self.conv)['messages']
+        self.assertEqual(next(m for m in messages if m['id'] == first['user_message_id'])['skill_pins'], [pin])
+        self.assertEqual(self._prompt_payloads()[-1]['selected_skills'], [{
+            'id':pin['id'], 'revision':1, 'title':'Review guide', 'instructions':marker}])
+
+        def classify_then_answer():
+            self.transport.output = ({'intent':'answer'} if self.transport.calls == 2 else
+                                     {'answer':'Unknown without evidence.', 'citation_ids':[]})
+        self.transport.callback = classify_then_answer
+        second = self.service.send(self.conv, 'Explain it again', 'skill-auto', intent='auto', skill_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(second['id'])['state'], 'completed')
+        classifier, answer = self._prompt_payloads()[-2:]
+        self.assertNotIn('selected_skills', classifier)
+        self.assertNotIn('Distinctive explanation', json.dumps(classifier))
+        self.assertIn('Distinctive explanation', json.dumps(answer['prior_conversation']))
+        self.assertEqual(answer['selected_skills'][0]['instructions'], marker)
+
+        self.transport.callback = None
+        third = self.service.send(self.conv, 'Explain without skills', 'skill-empty', skill_pins=[])
+        self.work()
+        self.assertEqual(self.service.get_run(third['id'])['state'], 'completed')
+        self.assertNotIn('selected_skills', self._prompt_payloads()[-1])
+        self.assertNotIn('Distinctive explanation', json.dumps(self._prompt_payloads()[-1]))
+
+    def test_skill_planning_and_refinement_preserve_pins_through_manual_edit(self):
+        pin = self._skill()
+        self.transport.output = self.content
+        run = self.service.send(self.conv, 'Plan confirmation retries', 'plan-with-skill',
+                                intent='plan', skill_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(run['id'])['state'], 'completed')
+        plan = self.plans.list_plans(self.conv)['items'][0]
+        version = plan['version']
+        self.assertEqual(version['generation']['skill_pins'], [pin])
+        self.assertIn('skill_plan_ask_only', version['readiness']['blocking_reasons'])
+        self.assertEqual(len(self._prompt_payloads()[-1]['selected_skills']), 1)
+        edited = self.plans.save_version(plan['id'], version['content'], version['id'])['version']
+        self.assertEqual(edited['generation']['skill_pins'], [pin])
+
+        target = {'plan_id':plan['id'], 'version_id':edited['id']}
+        with self.assertRaises(SkillSelectionRequired):
+            self.service.send(self.conv, 'Refine retries', 'refine-unselected',
+                              intent='refine_followup', refinement_target=target)
+        self.transport.output = self._refinement_response()
+        refined = self.service.send(self.conv, 'Refine retries', 'refine-with-skill',
+                                    intent='refine_followup', refinement_target=target, skill_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(refined['id'])['state'], 'completed')
+        self.assertEqual(self._prompt_payloads()[-1]['selected_skills'][0]['id'], pin['id'])
+        self.assertIn('saved_plan', self._prompt_payloads()[-1])
+        self.assertEqual(self.plans.get(plan['id'])['version']['generation']['skill_pins'], [pin])
+
+    def test_skill_retry_preserves_revision_and_rejects_removed_or_changed_payload(self):
+        library = SkillLibrary(self.store)
+        pin = self._skill('Original guide')
+        self.transport.output = {'answer':'Invented claim', 'citation_ids':['invalid']}
+        run = self.service.send(self.conv, 'Explain confirmation', 'skill-retry', skill_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(run['id'])['state'], 'failed')
+        revised = library.revise(pin['id'], expected_revision=1, title='Updated guide', text='New guide')
+        new_pin = {key: revised[key] for key in pin}
+        with self.assertRaises(IdempotencyConflict):
+            self.service.send(self.conv, 'Explain confirmation', 'skill-retry', skill_pins=[new_pin])
+        self.service.retry(run['id'])
+        self.transport.output = {'answer':'Unknown without evidence.', 'citation_ids':[]}
+        self.work()
+        self.assertEqual(self._prompt_payloads()[-1]['selected_skills'][0]['instructions'], 'Original guide')
+        self.assertEqual(self.service.get_run(run['id'])['state'], 'completed')
+        with self.store.transaction() as db:
+            db.execute("UPDATE customization_revisions SET text='Changed' WHERE item_id=? AND revision=1", (pin['id'],))
+        with self.assertRaises(SkillUnavailable):
+            self.service.send(self.conv, 'Explain confirmation', 'skill-corrupt', skill_pins=[pin])
+
+        queued = self.service.send(self.conv, 'Explain confirmation', 'skill-queued', intent='auto',
+                                   skill_pins=[new_pin])
+        before = self.transport.calls
+        library.delete(pin['id'], expected_revision=2)
+        self.work()
+        self.assertEqual(self.service.get_run(queued['id'])['error_code'], 'skill_unavailable')
+        self.assertEqual(self.transport.calls, before)
+        with self.assertRaises(SkillUnavailable):
+            self.service.retry(queued['id'])
+        with self.assertRaises(SkillUnavailable):
+            self.service.send(self.conv, 'Explain confirmation', 'skill-deleted', skill_pins=[new_pin])
+
+    def test_remote_skill_requires_exact_share_and_source_opt_in_even_without_repository(self):
+        pin = self._skill('Private workflow')
+        self.providers.update_settings(local_only=False)
+        conv = self.service.create()['id']
+        self.transport.output = {'answer':'Unknown without evidence.', 'citation_ids':[]}
+        for sharing in (False, True):
+            remote = self.providers.create_profile({'name':f'Remote {sharing}', 'adapter':'openai_compatible',
+                'endpoint':'https://model.example.invalid/v1', 'model':'remote',
+                'config':{'capabilities':['chat'], 'allow_external_source':sharing}})
+            self.providers.assign_role('ask', remote['id'])
+            correct = {'version_id':remote['active_version_id'], 'host':'model.example.invalid'}
+            for index, (shares, expected) in enumerate([
+                ([], 'skill_share_required'),
+                ([{**correct,'host':'different.example.invalid'}], 'skill_share_required'),
+                ([correct], None if sharing else 'source_sharing_not_allowed'),
+            ]):
+                before = self.transport.calls
+                run = self.service.send(conv, 'Zqx unindexed', f'{sharing}-{index}',
+                                        skill_pins=[pin], skill_shares=shares)
+                self.work()
+                saved = self.service.get_run(run['id'])
+                self.assertEqual(saved['error_code'], expected)
+                self.assertEqual(self.transport.calls, before + (expected is None))
+                if expected is None:
+                    self.assertEqual(saved['state'], 'completed')
+                    self.assertEqual(self._prompt_payloads()[-1]['selected_skills'][0]['instructions'], 'Private workflow')
+
+    def test_skill_provider_assignment_change_fails_before_transport(self):
+        pin = self._skill()
+        self.providers.update_settings(local_only=False)
+        remote = self.providers.create_profile({'name':'Remote', 'adapter':'openai_compatible',
+            'endpoint':'https://changed.example.invalid/v1', 'model':'remote',
+            'config':{'capabilities':['chat'], 'allow_external_source':True}})
+        original = self.providers.generate
+
+        def switch_then_generate(*args, **kwargs):
+            self.providers.assign_role('ask', remote['id'])
+            return original(*args, **kwargs)
+
+        run = self.service.send(self.conv, 'Explain confirmation', 'skill-race', skill_pins=[pin])
+        with patch.object(self.providers, 'generate', side_effect=switch_then_generate):
+            self.work()
+        self.assertEqual(self.service.get_run(run['id'])['error_code'], 'provider_target_changed')
+        self.assertEqual(self.transport.calls, 0)
+
+    def test_deletion_during_skill_generation_discards_the_result(self):
+        pin = self._skill()
+        library = SkillLibrary(self.store)
+        self.transport.callback = lambda: library.delete(pin['id'], expected_revision=1)
+        self.transport.output = {'answer':'Unknown without evidence.', 'citation_ids':[]}
+        run = self.service.send(self.conv, 'Explain confirmation', 'skill-deleted-in-flight', skill_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(run['id'])['error_code'], 'skill_unavailable')
+        self.assertIsNone(self.service.get(self.conv)['messages'][-1]['content'])
+        self.assertEqual(self.transport.calls, 1)
+
+    def test_skill_deleted_after_prompt_building_is_blocked_at_dispatch(self):
+        pin = self._skill()
+        library = SkillLibrary(self.store)
+        original = self.providers.generate
+
+        def delete_then_generate(*args, **kwargs):
+            library.delete(pin['id'], expected_revision=1)
+            return original(*args, **kwargs)
+
+        run = self.service.send(self.conv, 'Explain confirmation', 'skill-deleted-before-dispatch', skill_pins=[pin])
+        with patch.object(self.providers, 'generate', side_effect=delete_then_generate):
+            self.work()
+        self.assertEqual(self.service.get_run(run['id'])['error_code'], 'skill_unavailable')
+        self.assertEqual(self.transport.calls, 0)
+
+    def test_skill_context_overflow_reports_a_distinct_error_without_dispatch(self):
+        small = self.providers.create_profile({'name':'Small', 'adapter':'ollama',
+            'endpoint':'http://localhost:11434', 'model':'small',
+            'config':{'capabilities':['chat'], 'context_limit':1024, 'max_output_tokens':512}})
+        self.providers.assign_role('ask', small['id'])
+        pin = self._skill('x' * 2400)
+        run = self.service.send(self.conv, 'Explain confirmation', 'skill-overflow', skill_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(run['id'])['error_code'], 'skill_context_overflow')
+        self.assertEqual(self.transport.calls, 0)
     def test_unresolved_route_survives_reload_until_scope_or_message(self):
         conv=self.service.create()['id']
         self.assertIsNone(self.service.get(conv)['pending_route'])
