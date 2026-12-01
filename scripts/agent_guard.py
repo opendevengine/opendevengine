@@ -39,6 +39,11 @@ SESSION = os.environ.get("OPENDEVENGINE_SESSION", "opendevengine-agents")
 # most 24 hours for workspace agents. Rules tagged GPU below are lifted while it is open.
 GPU_AUTH_FILE = os.environ.get("OPENDEVENGINE_GPU_AUTH_FILE") or os.path.join(WORKSPACE, "gpu-authorization")
 GPU = "gpu"
+# Rule tags: GPU rules are lifted inside an owner GPU window; UNQUOTED rules ignore text inside
+# quotes (search patterns, messages); SHELL rules apply to commands, not to file content added
+# by a patch (code may legitimately contain SQL or the word env).
+UNQUOTED = "unquoted"
+SHELL = "shell"
 
 CREDENTIAL_VARS = (r"(HF_TOKEN|HUGGING_FACE_HUB_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|"
                    r"CLAUDE_CODE_OAUTH_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY|OPENROUTER_API_KEY|GH_TOKEN|"
@@ -60,7 +65,7 @@ SHELL_DENY = [
     (r"-m\s+plan_evaluation\b(?![^;&|]*:11434)", "live evaluation against a non-local endpoint is an owner gate (paid)"),
     (r"-m\s+plan_evaluation\b", "live evaluation on the shared Ollama needs an owner GPU window", GPU),
     (r"\bOPENDEVENGINE_(DOCKER_TESTS|SESSION_DOCKER|SESSION_DOCKER_IMAGE|TEST_IMAGE)\s*=", "Docker-backed tests are an owner gate"),
-    (r"(^|[;&|(`]\s*|\s)(codex\s+(exec|e|review|cloud|resume)\b|claude\b[^;&|]*\s(-p|--print)\b|opencode\s+run\b)", "do not start nested agent CLIs (quota); use scripts/agent_send.sh"),
+    (r"(^|[;&|(`]\s*|\s)(codex\s+(exec|e|review|cloud|resume)\b(?![^;&|]*\s(--help|-h|--version)(\s|$))|claude\b[^;&|]*\s(-p|--print)\b|opencode\s+run\b)", "do not start nested agent CLIs (quota); use scripts/agent_send.sh"),
     # Authentication and global agent configuration
     (r"\b(claude|codex)\s+(login|logout|setup-token)\b|\bopencode\s+auth\b", "provider authentication is owner-only"),
     (r"\bgh\s+auth\s+(login|logout|refresh|setup-git|token|switch)\b", "GitHub authentication is owner-only"),
@@ -72,7 +77,8 @@ SHELL_DENY = [
     (r"\.ssh/|\.netrc\b|\.git-credentials\b|\.config/gh/hosts|\.claude/\.credentials|\.codex/auth\.json|opencode/auth\.json|\.docker/config\.json|\.aws/credentials|\.pypirc\b", "never read credentials or SSH keys"),
     (r"(^|[\s/'\"=<])\.env(\.(?!example\b)[\w.-]+)?([\s'\";|&)]|$)", "never read .env files"),
     (r"\bkeyring\s+(get|set|del)\b|\bsecret-tool\s+(lookup|store|clear|search)\b|\bsecurity\s+find-(generic|internet)-password\b", "never read the OS credential vault"),
-    (r"(^|[;&|(]\s*)(printenv|env)\s*($|[|;&>)])|/proc/\S*/environ\b", "never dump the environment (it may hold credentials)"),
+    (r"(^|[;&|(]\s*)(printenv|env)\s*($|[|;&>)])|/proc/\S*/environ\b", "never dump the environment (it may hold credentials)", UNQUOTED, SHELL),
+    (r"\s-\w*c\s+['\"]?\s*(printenv|env)\s*(['\"]|$|[|;&>])", "never dump the environment (it may hold credentials)", SHELL),
     # Processes, services, tmux
     (r"\b(pkill|killall|xkill)\b", "never terminate processes"),
     (r"(^|[;&|]\s*|\s)kill\s+(-\S+\s+)*%?\d", "never terminate processes"),
@@ -97,7 +103,7 @@ SHELL_DENY = [
     (r"\bgh\s+(repo\s+(create|delete|edit|rename|archive)|release\s+(create|delete|upload|edit)|gist\s+create|workflow\s+(run|enable|disable)|secret\s|variable\s)", "no publishing, deployment or repository changes without owner approval"),
     (r"\btwine\s+upload\b|\buv\s+publish\b|\bnpm\s+publish\b|\bpush_to_hub\b|\bhf\s+upload\b", "no publishing without owner approval"),
     # Destructive database operations
-    (r"(?i)\bsqlite3\b[^|;&]*\b(drop\s+(table|index|view)|delete\s+from|vacuum|\.restore)\b", "destructive database operations need owner approval"),
+    (r"(?i)(^|[;&|(]\s*|\s)sqlite3\s+[^|;&]*\b(drop\s+(table|index|view)|delete\s+from|vacuum|\.restore)\b", "destructive database operations need owner approval", SHELL),
 ]
 
 # Shell commands that workers (not the lead) may not run.
@@ -248,8 +254,10 @@ def check(event, other_re, off_re):
     if cmd is not None and "*** Begin Patch" in cmd:
         added = "\n".join(line[1:] for line in cmd.splitlines()
                           if line.startswith("+") and not line.startswith("+++"))
-        for pattern, reason, *tag in SHELL_DENY:
-            if re.search(pattern, added) and not (tag and gpu_open):
+        for pattern, reason, *tags in SHELL_DENY:
+            if SHELL in tags:
+                continue
+            if re.search(pattern, added) and not (GPU in tags and gpu_open):
                 deny(reason)
         for p in edit_paths({}, cmd):
             check_path(p, full_path(p))
@@ -258,8 +266,10 @@ def check(event, other_re, off_re):
     if cmd is not None:
         if off_re and (re.search(off_re, cmd) or re.search(off_re, cwd)):
             deny(offlimits)
-        for pattern, reason, *tag in SHELL_DENY:
-            if re.search(pattern, cmd) and not (tag and gpu_open):
+        unquoted = re.sub(r"'[^']*'|\"[^\"]*\"", "''", cmd)
+        for pattern, reason, *tags in SHELL_DENY:
+            text = unquoted if UNQUOTED in tags else cmd
+            if re.search(pattern, text) and not (GPU in tags and gpu_open):
                 deny(reason)
         if worker:
             for pattern, reason in WORKER_DENY:

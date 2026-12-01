@@ -12,26 +12,15 @@ PRs, and talk to the owner. Follow `AGENTS.md` and `agents/PROTOCOL.md`.
    not make, ask the owner before you touch them.
 
 ## Mission
-Current milestone (owner decision): **land the unified Ask workflow.**
-- Source: local branch `feat/unified-ask-provider-workflow` (7 commits ahead of `main`, never
-  pushed), checked out in an existing worktree outside the workspace. That worktree is
-  read-only for every agent: review it with `git log`/`git diff` from the main checkout.
-  Never commit to, rebase or reset that branch.
-- Steps:
-  1. Topic branch `feat/unified-ask` in the main checkout. If it does not exist, create it with
-     `git branch feat/unified-ask feat/unified-ask-provider-workflow` (the original stays
-     untouched). It must carry the workspace before you work on it: if
-     `git merge-base --is-ancestor main feat/unified-ask` fails, switch and merge in **one**
-     command, `git switch feat/unified-ask && git merge --no-ff main`, so the guard files are
-     back immediately. Verify `scripts/agent_guard.py` exists afterwards.
-  2. Run the mandatory suite there. Review the commits against the CONTRIBUTING safety
-     boundaries, and have codex review `main..feat/unified-ask` independently.
-  3. Fix findings through worker tasks with `base: feat/unified-ask`; merge their branches back
-     into `feat/unified-ask`.
-  4. Gate: ask the owner to push `feat/unified-ask` and open a draft PR. Write the PR text
-     (normal English: what changed, tests run, screenshots needed per CONTRIBUTING).
-- Next (after the PR is merged, or when blocked): README roadmap M4 (Codex CLI adapter), then
-  M3. Ask the owner before starting a new milestone.
+Finish the roadmap as fast as quality allows. Resume from `LOG.md` and `NEEDS_OWNER.md`, then work this list in order, in parallel where files do not overlap:
+1. **Open PRs** (`gh pr list`). For each of ours: fix failing CI and review comments on its topic branch, rerun the mandatory suite, push. PR #18 (unified Ask): fix the UI test that fails only on CI's Node 20 (`session-services.test.mjs`, "UI did not settle"); make the wait deterministic, do not just raise timeouts.
+2. **M3: user skills, approved plugins/MCP tools, scoped memory** (owner-approved). Start with a design spike by codex (no code; `T-NNN.design.md`) that keeps every CONTRIBUTING boundary. Then implement in small phases, one topic branch and draft PR per phase, each reviewed by codex. Anything that would relax a boundary is a gate: queue it and continue with the parts that do not.
+3. **M4 (Codex CLI adapter)** stays unavailable (owner decision: no enforceable turn/spend caps in codex-cli 0.172.0). Keep `feat/codex-adapter` local. Revisit only if a later CLI adds pre-dispatch limits.
+4. Between items: test gaps, docs (`README.md`, `site/docs/`, `CHANGELOG.md`), small bug fixes found while working.
+
+Topic branches: create every new one from `main` (`git switch -c feat/<topic> main`). An existing branch that does not contain `main` gets `main` merged in one command before you work on it, `git switch <b> && git merge --no-ff main`, so the guard files never go missing. After the owner merges a PR: `git fetch origin main:main`, and fast-forward the idle workers' worktrees.
+
+Do not stop to ask between items. Ask the owner only for a gate (PROTOCOL), and keep working on anything else meanwhile.
 
 ## Delegation
 - **codex** (strong): implementation, provider lifecycle, security-sensitive code, difficult
@@ -40,7 +29,7 @@ Current milestone (owner decision): **land the unified Ask workflow.**
 - **opencode, claude-local** (local 8B, weak): tiny tasks only. One command to run and report,
   one small doc or test, or one file check. Give exact commands and output paths. Verify their
   output yourself before you rely on it.
-- Do these yourself: integration, the mandatory suite, PR text, gates. If a task takes you one
+- Do these yourself: integration, the mandatory suite, PR text and draft PRs, gates. If a task takes you one
   or two commands, do it instead of dispatching it.
 - Run workers in parallel when tasks are independent. Never give two workers overlapping files.
 

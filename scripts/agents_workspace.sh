@@ -19,7 +19,8 @@
 # needs the untracked protected-project list; without it no agent is started.
 #
 # Env (all optional):
-#   OPENCODE_MODEL / CLAUDE_LOCAL_MODEL  local models, already pulled (default qwen3:8b)
+#   OPENCODE_MODEL / CLAUDE_LOCAL_MODEL  local models, already pulled (default qwen3:8b);
+#                  CLAUDE_LOCAL_MODEL=off leaves the claude-local pane as an idle shell
 #   LEAD_ARGS      extra args for the lead's claude   (default "--effort medium")
 #   CODEX_ARGS     extra args for codex               (default "-c model_reasoning_effort=medium")
 #   OPENDEVENGINE_REPO       main checkout   (default ~/ai/projects/opendevengine)
@@ -119,6 +120,7 @@ elif tmux has-session -t "=$SESSION" 2>/dev/null; then
 fi
 
 for m in "$OPENCODE_MODEL" "$CLAUDE_LOCAL_MODEL"; do
+  [ "$m" = off ] && continue
   [[ "$m" =~ ^[A-Za-z0-9._:/-]+$ ]] || die "invalid model name: $m"
 done
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repo: $REPO"
@@ -141,6 +143,7 @@ done
 if command -v ollama >/dev/null; then
   models=$(ollama list 2>/dev/null | awk 'NR>1 {print $1}') || models=""
   for m in "$OPENCODE_MODEL" "$CLAUDE_LOCAL_MODEL"; do
+    [ "$m" = off ] && continue
     grep -qxF "$m" <<<"$models" || grep -qxF "$m:latest" <<<"$models" \
       || warn "model '$m' not in 'ollama list' (not pulling it; pull it yourself if wanted)"
   done
@@ -239,6 +242,9 @@ fi
 CMD_OPENCODE="$(pane_env opencode) opencode"
 # Claude Code -> Ollama's Anthropic-compatible API. Env is scoped to this pane only.
 CMD_CLAUDE_LOCAL="$(pane_env claude-local) ANTHROPIC_BASE_URL=$(q "$OLLAMA_URL") ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= claude --dangerously-skip-permissions --model $(q "$CLAUDE_LOCAL_MODEL")"
+if [ "$CLAUDE_LOCAL_MODEL" = off ]; then
+  CMD_CLAUDE_LOCAL="echo 'claude-local disabled (CLAUDE_LOCAL_MODEL=off); the lead sends it no tasks'"
+fi
 CMD_WATCHDOG="$(pane_env watchdog) scripts/agent_watchdog.sh"
 
 if command -v nvtop >/dev/null; then CMD_GPU="nvtop"
