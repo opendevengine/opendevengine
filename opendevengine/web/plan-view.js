@@ -14,7 +14,10 @@ const READINESS = {
   citation_unavailable: () => "Some cited source is no longer available.",
   snapshot_unavailable: () => "The indexed snapshot for this plan is no longer available.",
   execution_preflight_failed: () => "The execution check failed. Test the execution profile in Settings.",
-  skill_plan_ask_only: () => "This skill-informed plan is available in Ask. Sessions require a separate skill-sharing approval.",
+  skill_plan_ask_only: () => "This skill-informed plan needs a session preflight before launch.",
+  skill_unavailable: () => "A skill revision on this plan is unavailable or has changed. Make a new plan with available skills.",
+  skill_context_limit: () => "The pinned skill revisions exceed the execution profile’s read-only context limits.",
+  skill_manual_publication_required: () => "Use Manual draft PR to review changes from a session that uses skills.",
 };
 const WARNINGS = {
   source_stale: "The repository has changed since it was indexed.",
@@ -29,6 +32,19 @@ export function readinessSentences(readiness = {}) {
   const reasons = (readiness.blocking_reasons || []).map((code) => READINESS[code]?.() ?? code.replaceAll("_", " "));
   const warnings = (readiness.warnings || []).map((code) => WARNINGS[code] ?? code.replaceAll("_", " "));
   return { reasons, warnings };
+}
+
+export function skillRevisionLabel(pin) {
+  return `${pin.title || pin.id} · revision ${pin.revision}`;
+}
+
+export function reviewSessionSkillShare({skills, skill_share, destination}, action) {
+  if (!skills?.length) return undefined;
+  if (!skill_share) throw new Error("The skill-sharing preview is unavailable. Reload and review before starting.");
+  const revisions = skills.map(skillRevisionLabel).join("\n");
+  const disclosure = destination?.disclosure || "The coding model can receive the text it reads from these skill revisions.";
+  return window.confirm(`Share these exact skill revisions with the coding model and ${action}?\n\n${revisions}\n\n${disclosure} Skill text read by the agent is also sent to this destination.`)
+    ? skill_share : null;
 }
 
 function section(parent, title, className) {

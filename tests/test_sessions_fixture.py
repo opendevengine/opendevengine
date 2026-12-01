@@ -502,7 +502,8 @@ class SessionCase(unittest.TestCase):
         self.profiles = FakeProfiles(self.store)
         self.profiles.persist()
         holder = {}
-        self.plans = PlanService(self.store, self.index, None, execution_preflight=lambda c: holder['s'].preflight(c))
+        self.plans = PlanService(self.store, self.index, None,
+                                 execution_preflight=lambda c, **kwargs: holder['s'].preflight(c, **kwargs))
         self.sessions = self.make_service()
         holder['s'] = self.sessions
         self.addCleanup(self.cleanup_children)

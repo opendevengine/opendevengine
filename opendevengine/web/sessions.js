@@ -1,4 +1,4 @@
-import { renderBaseAdvanced } from './plan-view.js';
+import { renderBaseAdvanced, reviewSessionSkillShare, skillRevisionLabel } from './plan-view.js';
 // Durable session views consume safe public projections. Source is always text.
 import { badge, relativeTime, renderMarkdown } from './ui.js';
 import { readRepositoryPages } from './repo-source.js';
@@ -18,6 +18,8 @@ const ERROR_TEXT = {
   purged: 'This session’s content was deleted.',
   idempotency_conflict: 'A different request already used this action; reload the session and try again.',
   source_unavailable: 'The repository source is not available under the current sharing settings.',
+  skill_share_required: 'Review and approve sharing the pinned skill revisions with this coding profile.',
+  skill_unavailable: 'A pinned skill revision is unavailable or has changed.',
 };
 const errorText = code => ERROR_TEXT[code] || human(code);
 const scalar = value => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : 'unknown';
@@ -160,6 +162,7 @@ const SESSION_TEXT = {
   plan_unavailable: 'The saved plan version is no longer available.',
   external_source_denied: 'Sending repository source to the external coding model is not permitted.',
   repository_purged: 'The repository was removed from OpenDevEngine, so the session stopped.',
+  skill_unavailable: 'A pinned skill revision became unavailable or changed, so the session stopped.',
 };
 
 // ---- Draft pull request --------------------------------------------------------------------
@@ -623,6 +626,7 @@ export function createSessionPanel({host, request = executionRequest, onAvailabl
       for (const r of repos(s)) details.append(el('p', `${repoName(r.repository_id, true)} (${r.repository_id}) · ${r.role} · Base ${r.base_sha || 'unknown'} (${r.base_branch || 'unknown branch'}) · Session branch ${r.session_branch || 'not assigned'}`));
       details.append(el('p', `Capabilities: user questions ${s.capabilities?.ask_user ? 'available' : 'unavailable'} · Follow-ups ${s.capabilities?.follow_up ? 'available' : 'no proven delivery channel; messages may remain queued'} · Resume ${s.capabilities?.resume ? 'available' : 'unavailable'}`));
       if (Object.keys(s.instructions?.acknowledged_base || {}).length) details.append(el('p', 'Started on an older base (acknowledged)', 'session-warning'));
+      if (s.instructions?.skills?.length) details.append(el('p', `Pinned skills: ${s.instructions.skills.map(skillRevisionLabel).join(', ')}`));
       details.append(el('p', `External source sharing at launch: ${x.allow_external_source === true ? 'explicitly permitted by the pinned profile; live workspace and repository policy still apply' : x.allow_external_source === false ? 'disabled' : 'unknown'}.`));
     });
     const b = phaseBadge(s, lastChecks, pubInfo.pub);
@@ -1068,14 +1072,16 @@ export function createSessionPanel({host, request = executionRequest, onAvailabl
     finally { if (live(token)) { b.disabled = b === stop ? stopLocked() : b.dataset?.retry || b === retry ? retryLocked() : b === send ? sendLocked() : false; if (focused && (document.activeElement === document.body || !document.activeElement?.isConnected)) b.focus(); } }
   }
   // Retry reuses one idempotency key until the server gives a definite answer; every retry control shares it.
-  const retryAction = (b, acknowledged_base) => mutate(b, async t => {
+  const retryAction = (b, acknowledged_base, approval) => mutate(b, async t => {
+    const skillShare = approval ?? reviewSessionSkillShare({...current.instructions, destination: current.execution?.destination}, 'retry this session');
+    if (skillShare === null) return;
     const openedID = currentID; retryKey ||= globalThis.crypto.randomUUID(); storage.set(`session-retry-${currentID}`, retryKey);
-    try { const answer = await request(`/api/sessions/${enc(currentID)}/retry`, 'POST', {idempotency_key:retryKey, ...(acknowledged_base ? {acknowledged_base} : {})}); if (!live(t)) return; if (!answer.session_id) throw new Error('Retry outcome unknown; retry the same request.'); location.hash = `#/sessions/${enc(answer.session_id)}`; }
+    try { const answer = await request(`/api/sessions/${enc(currentID)}/retry`, 'POST', {idempotency_key:retryKey, ...(acknowledged_base ? {acknowledged_base} : {}), ...(skillShare ? {skill_share: skillShare} : {})}); if (!live(t)) return; if (!answer.session_id) throw new Error('Retry outcome unknown; retry the same request.'); location.hash = `#/sessions/${enc(answer.session_id)}`; }
     catch(e) {
       if (live(t) && e.code === 'base_advanced') {
         renderBaseAdvanced(ended, e.details || [], {nameFor: repoName,
           retainLabel: 'Retry on the saved base', regenerateLabel: 'Open plan',
-          onRetain: ack => retryAction(b, ack),
+          onRetain: ack => retryAction(b, ack, skillShare),
           onRegenerate: () => { location.hash = `#/plans/${enc(current.plan_id)}`; },
           onError: error => say(error.message)});
         return;

@@ -120,6 +120,28 @@ test('ready launch uses reserved version/hash/idempotency body and only server s
  assert.equal(b.window.location.hash,'#/sessions/server-session');assert.deepEqual(submitted[0],submitted[1]);assert.deepEqual(Object.keys(submitted[0]).sort(),['content_hash','idempotency_key','plan_version_id']);assert.equal(submitted[0].plan_version_id,'v');
 });
 
+test('starting a saved skill plan submits the exact approval only after confirmation',async()=>{
+ const content={goal:'Goal',user_request:'Request',repositories:[],citations:[],findings:[],requirements:['R'],steps:[],validation:[],risks:[],assumptions:[],open_questions:[],execution_context:{execution_profile_id:'profile',base_choices:{}},publication:{policy:'manual_draft'}};
+ const skill={id:'skill_example',revision:2,digest:'a'.repeat(64),title:'Review guide'};
+ const approval={profile_version_id:'ev',destination:'claude_code:cli_login',pins_sha256:'b'.repeat(64)};
+ const execution={profile_version_id:'ev',skills:[skill],skill_share:approval,destination:{kind:'remote',disclosure:'The coding model is Anthropic Claude.'}};
+ const p={id:'p',title:'Plan',latest_version_id:'v',version:{id:'v',version:1,content_hash:'hash',content,readiness:{state:'ready',blocking_reasons:[],warnings:[],source_freshness:{},execution}}};
+ const submitted=[];const confirmations=[];const b=createBrowser(html,{hash:'#/plans/p/v',respond:(m,u,o)=>{
+  if(u==='/api/conversations')return {items:[]};if(u.startsWith('/api/plans/p'))return p;
+  if(u==='/api/execution-profile-versions/ev')return {id:'ev',config:{image:'local-image',allow_external_source:true}};
+  if(u==='/api/sessions'){submitted.push(JSON.parse(o.body));return {session_id:'skill-session',state:'queued'};}
+  return {status:404,body:{}};
+ }});
+ install(b);b.window.confirm=message=>{confirmations.push(message);return confirmations.length===2;};
+ const ui=await createAskPanel({host:b.document.getElementById('view-ask')});await settle();
+ const start=ui.panel.querySelectorAll('button').find(x=>x.textContent==='Start session');
+ assert.equal(start.disabled,false);assert.match(ui.panel.textContent,/Pinned skillsReview guide · revision 2/);
+ start.click();await settle();assert.equal(submitted.length,0);
+ start.click();await settle();assert.equal(submitted.length,1);assert.deepEqual(submitted[0].skill_share,approval);
+ assert.match(confirmations[0],/Review guide · revision 2/);assert.match(confirmations[0],/Anthropic Claude/);
+ assert.equal(b.window.location.hash,'#/sessions/skill-session');
+});
+
 test('any visible plan edit blocks Start until saved or explicitly discarded',async()=>{
  const content={goal:'Goal',user_request:'Request',repositories:[],citations:[],findings:[],requirements:['R'],steps:[{title:'Old step',description:'D',paths:[],citation_ids:[]}],validation:[],risks:[],assumptions:[],open_questions:[],execution_context:{execution_profile_id:null,base_choices:{}},publication:{policy:'manual_draft'}};
  const p={id:'p',title:'Plan',latest_version_id:'v',version:{id:'v',version:1,content_hash:'hash',content,readiness:{state:'ready',blocking_reasons:[],warnings:[],source_freshness:{}}}};
