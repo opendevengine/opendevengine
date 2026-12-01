@@ -25,6 +25,8 @@ import tarfile
 import threading
 import time
 
+from . import presets
+
 __all__ = [
     'DEFAULT_LIMITS', 'LIMIT_BOUNDS', 'DockerRunner', 'RunnerError', 'RunnerHandle',
     'compare_snapshots', 'validate_relative_path', 'validate_limits', 'validate_context', 'run_bounded',
@@ -577,6 +579,28 @@ for f in $(find /context -type f | head -n 1); do
 done
 exit 0
 '''
+_PRESET_SEARCH_SCRIPT = r'''
+set -eu
+set -f
+query=$1
+shift
+test -d /context && test ! -L /context && test ! -w /context || exit 90
+check_file() {
+    path=$1
+    while [ "$path" != /context ]; do
+        test ! -L "$path" && test ! -w "$path" || return 1
+        path=${path%/*}
+    done
+    test -f "$1"
+}
+for file do
+    check_file "$file" || exit 90
+done
+LC_ALL=C grep -n -H -Z -I -F --max-count=21 -e "$query" -- "$@" || {
+    status=$?
+    test "$status" -eq 1 || exit "$status"
+}
+'''
 _TOOLS_SCRIPT = r'''
 for b in "$@"; do command -v "$b" >/dev/null 2>&1 || { echo "$b" >&2; exit 95; }; done
 '''
@@ -962,6 +986,43 @@ class DockerRunner:
             'timed_out': timed_out,
             'truncated': res.stdout_truncated or res.stderr_truncated or len(res.stderr) > cap,
         }
+
+    def search_readonly_context(self, handle, paths, query, seconds):
+        """Search manifest-selected regular files using one bounded container exec."""
+        limits = self._handle_limits(handle)
+        if (not isinstance(paths, tuple) or not 1 <= len(paths) <= presets.MAX_FILES
+                or not presets.valid_query(query) or not 0 < seconds <= presets.MAX_SECONDS):
+            raise RunnerError('invalid_argument', 'Invalid read-only search.')
+        if any(not isinstance(path, str) or not path.startswith('/context/')
+               or not presets.canonical_path(path[len('/context/'):]) for path in paths):
+            raise RunnerError('unsafe_path', 'Invalid context path.')
+        aliases = {path.split('/')[2] for path in paths}
+        if len(set(paths)) != len(paths) or len(aliases) != 1 or not re.fullmatch(r'gh-[0-9]+', next(iter(aliases))):
+            raise RunnerError('unsafe_path', 'Invalid context root.')
+        duration = str(seconds)
+        outcome = self._exec(
+            handle, ['timeout', '-s', 'KILL', duration, 'sh', '-c', _PRESET_SEARCH_SCRIPT,
+                     'opendevengine', query, *paths],
+            timeout=seconds, max_stdout=min(limits['max_output_bytes'], 64 * 1024))
+        if outcome.timed_out or outcome.returncode in (124, 137, -9):
+            raise RunnerError('timeout', 'Read-only search timed out.')
+        if outcome.returncode != 0 or outcome.stderr:
+            raise RunnerError('unsafe_path' if outcome.returncode == 90 else 'search_failed',
+                              'Read-only search failed.')
+        records = []
+        lines = outcome.stdout.split(b'\n')
+        if lines[-1] and not outcome.stdout_truncated:
+            raise RunnerError('search_failed', 'Incomplete search output.')
+        try:
+            for line in lines[:-1]:
+                path, match = line.split(b'\0', 1)
+                number, excerpt = match.split(b':', 1)
+                if not number.isdigit() or len(number) > 5:
+                    raise ValueError()
+                records.append((path.decode('utf-8'), int(number), excerpt.decode('utf-8')))
+        except (ValueError, UnicodeError):
+            raise RunnerError('search_failed', 'Invalid search output.') from None
+        return records, outcome.stdout_truncated
 
     def snapshot(self, handle, *, include_modes: bool = False):
         """Default: {path: bytes}. With include_modes=True: (files, {path: git mode})."""

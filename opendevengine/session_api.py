@@ -73,7 +73,7 @@ class ExecutionAPI:
                 q=query_fields(raw_query,{'limit','cursor'})
                 return APIResponse(200,self.sessions.list_sessions(limit=page_limit(q.get('limit',50)),cursor=q.get('cursor')))
             if method=='POST':
-                data=fields(body,{'plan_version_id','content_hash','idempotency_key','acknowledged_base','skill_share'},{'plan_version_id','content_hash','idempotency_key'})
+                data=fields(body,{'plan_version_id','content_hash','idempotency_key','acknowledged_base','skill_share','preset_share'},{'plan_version_id','content_hash','idempotency_key'})
                 from .sessions.errors import SessionError
                 try:
                     return APIResponse(202,self.sessions.launch(**data))
@@ -116,7 +116,7 @@ class ExecutionAPI:
             fields(body,set())
             return APIResponse(202,self.sessions.stop(ident))
         if method=='POST' and operation=='retry':
-            data=fields(body,{'idempotency_key','acknowledged_base','skill_share'},{'idempotency_key'})
+            data=fields(body,{'idempotency_key','acknowledged_base','skill_share','preset_share'},{'idempotency_key'})
             from .sessions.errors import SessionError
             try:
                 return APIResponse(202,self.sessions.retry(ident,**data))

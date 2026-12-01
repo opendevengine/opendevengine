@@ -33,6 +33,7 @@ from .redaction import redact_text
 from .service import REVOKED_REASONS, SOURCE_EVENT_TYPES, TERMINAL, _loads
 from .skills import (SKILL_DIRECTORY, check_skill_context, read_pinned_skills, require_skill_share,
                      skill_files)
+from . import presets
 from .workspace import acquire_github, acquisition_limits, broker_exclusions, canonical, review_changes, sha256
 
 STOP_CODES = {'stop_requested': 'stop_requested', 'shutdown': 'stop_requested', 'lease_lost': 'lease_lost',
@@ -91,6 +92,7 @@ class Attempt:
         self.repo_rows = []
         self.read_rows = []
         self.skill_pins = []
+        self.preset_grant = None
         self.deadline = None
         self.limits = None
         self.last_checkpoint = None
@@ -119,9 +121,11 @@ class Attempt:
                 row = dict(row)
                 if row['stop_reason'] in REVOKED_REASONS:
                     self.terminate('access_revoked', kill=True, override=True)
-                elif self._skill_revocation(db):
-                    row['stop_reason'] = 'skill_unavailable'
-                    self.terminate('access_revoked', kill=True, override=True, durable='skill_unavailable')
+                else:
+                    reason = self._customization_revocation(db)
+                    if reason:
+                        row['stop_reason'] = reason
+                        self.terminate('access_revoked', kill=True, override=True, durable=reason)
                 yield db, row
         except LeaseLost:
             self.lost = True
@@ -221,20 +225,23 @@ class Attempt:
     def _code(self):
         return STOP_CODES.get(self.reason, 'policy_denied')
 
-    def _skill_revocation(self, db):
-        if self.skill_pins:
-            try:
+    def _customization_revocation(self, db):
+        try:
+            if self.skill_pins:
                 read_pinned_skills(db, self.skill_pins)
-            except SessionError:
-                return True
-        return False
+            if self.preset_grant:
+                presets.check_grant(db, self.session['plan_version_id'], self.session['content_hash'], self.preset_grant)
+        except SessionError as exc:
+            return exc.code
+        return None
 
     def policy(self, *, full):
         """Live policy outside any model prompt: None or a durable revocation reason."""
-        if self.skill_pins:
+        if self.skill_pins or self.preset_grant:
             with self.svc.store.read() as db:
-                if self._skill_revocation(db):
-                    return 'skill_unavailable'
+                reason = self._customization_revocation(db)
+                if reason:
+                    return reason
         try:
             if self.svc.providers.settings().get('local_only', True) is not False:
                 return 'policy_changed'
@@ -246,6 +253,11 @@ class Attempt:
                 if ((current.get('check') or {}).get('image_id') != self.snapshot['image_id']
                         or (current.get('config') or {}).get('allow_external_source') is not True):
                     return 'policy_changed'
+                if self.preset_grant:
+                    live = {'profile_version_id': current['id'], 'adapter': current['adapter'],
+                            'auth_mode': current['auth_mode']}
+                    presets.require_share(self.session['plan_version_id'], self.session['content_hash'],
+                                          self.preset_grant, live, self.instructions.get('preset_share'))
             except Exception:
                 return 'policy_changed'
             if self.write_repo is not None:
@@ -582,6 +594,8 @@ class Attempt:
         self.snapshot = _loads(self.session['profile_snapshot_json'], {})
         self.instructions = _loads(self.session['instructions_json'], {})
         self.skill_pins = self.instructions.get('skills', [])
+        grants = self.instructions.get('plugins', [])
+        self.preset_grant = grants[0] if grants else None
         self.svc._register(self)
         monitor = threading.Thread(target=self._monitor, daemon=True)
         monitor.start()
@@ -699,6 +713,10 @@ class Attempt:
             raise _Abort('blocked', 'plan_changed')
         try:
             require_skill_share(self.skill_pins, snap, self.instructions.get('skill_share'))
+            if presets.grant_for(content) != self.preset_grant:
+                raise SessionError('preset_unavailable')
+            presets.require_share(self.session['plan_version_id'], self.session['content_hash'], self.preset_grant,
+                                  snap, self.instructions.get('preset_share'))
         except SessionError as exc:
             raise _Abort('blocked', exc.code) from None
         repo = self.svc.github.get_repository(self.write_repo)
@@ -727,6 +745,7 @@ class Attempt:
         caps = acquisition_limits(limits['runner'])
         self.workspace = self._acquire(self.repo_row, caps, budget_bytes=caps['max_total_bytes'])
         context_files, context_manifests = {}, {}
+        preset_candidates = None
         context_budget = caps['max_total_bytes'] // 2
         context_limits = caps
         if self.skill_pins:
@@ -749,6 +768,15 @@ class Attempt:
             for path, data in acquired.files.items():
                 context_files[alias + '/' + path] = data
             context_manifests[row['repository_id']] = (alias, acquired.manifest)
+            if self.preset_grant and row['repository_id'] == self.preset_grant['repository_id']:
+                if row['snapshot_id'] != self.preset_grant['snapshot_id']:
+                    raise _Abort('blocked', 'preset_unavailable')
+                try:
+                    preset_candidates = presets.candidates(self.preset_grant, alias, acquired)
+                except SessionError as exc:
+                    raise _Abort('blocked', exc.code) from None
+        if self.preset_grant and preset_candidates is None:
+            raise _Abort('blocked', 'preset_unavailable')
         if self.skill_pins:
             try:
                 check_skill_context(context_files, limits['runner'])
@@ -817,12 +845,24 @@ class Attempt:
             self.svc.transition(db, row, 'running', phase='agent')
         # 4. Broker + adapter. The guard stays closed until the inventory is verified.
         caps_adapter = getattr(adapter, 'capabilities', {}) or {}
+        preset_handler = None
+        if self.preset_grant:
+            grant_digest = presets.spec.digest(self.preset_grant)
+            files, truncated = preset_candidates
+
+            def preset_handler(args):
+                if self.guard():
+                    raise RunnerError('policy_denied', 'Preset authority ended.')
+                return presets.execute(self.runner, handle, files, truncated, args,
+                                       (self.deadline - self.svc.clock()) / 1000, grant_digest)
+
         self.broker = SessionBroker(self.runner, handle, annotate=self.annotate, guard=self.guard, emit=self.broker_emit,
                                     checkpoint=self.checkpoint, ask_user=self.ask_user if caps_adapter.get('ask_user') else None,
-                                    excluded_paths=broker_exclusions(manifest))
+                                    excluded_paths=broker_exclusions(manifest), preset_handler=preset_handler)
         endpoint = self.broker.start(self.svc.broker_root)
-        if self.skill_pins:
+        if self.skill_pins or self.preset_grant:
             self._check(None)
+        adapter_options = {'expected_tools': self.broker.tool_names} if self.preset_grant else {}
         agent = limits['agent']
         remaining = max(1, int((self.deadline - self.svc.clock()) / 1000) - 10)
         started = time.monotonic()
@@ -834,7 +874,8 @@ class Attempt:
                                  external_source_consent=snap['allow_external_source'] is True, stop_event=self.stop_event,
                                  on_started=self.on_started, timeout_seconds=min(agent['wall_seconds'], remaining),
                                  max_turns=agent['max_turns'], max_budget_usd=agent['max_budget_usd'],
-                                 max_output_bytes=agent['max_output_bytes'], model=snap.get('agent_model'))
+                                 max_output_bytes=agent['max_output_bytes'], model=snap.get('agent_model'),
+                                 **adapter_options)
         except LeaseLost:
             raise
         except Exception as exc:

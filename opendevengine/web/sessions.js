@@ -1,4 +1,4 @@
-import { renderBaseAdvanced, reviewSessionSkillShare, skillRevisionLabel } from './plan-view.js';
+import { renderBaseAdvanced, reviewSessionPresetShare, reviewSessionSkillShare, skillRevisionLabel } from './plan-view.js';
 // Durable session views consume safe public projections. Source is always text.
 import { badge, relativeTime, renderMarkdown } from './ui.js';
 import { readRepositoryPages } from './repo-source.js';
@@ -20,6 +20,9 @@ const ERROR_TEXT = {
   source_unavailable: 'The repository source is not available under the current sharing settings.',
   skill_share_required: 'Review and approve sharing the pinned skill revisions with this coding profile.',
   skill_unavailable: 'A pinned skill revision is unavailable or has changed.',
+  preset_share_required: 'Approve sharing results from the pinned repository search with this coding profile.',
+  preset_unavailable: 'The pinned repository search preset is unavailable.',
+  preset_revoked: 'The repository search grant was revoked.',
 };
 const errorText = code => ERROR_TEXT[code] || human(code);
 const scalar = value => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : 'unknown';
@@ -1072,16 +1075,19 @@ export function createSessionPanel({host, request = executionRequest, onAvailabl
     finally { if (live(token)) { b.disabled = b === stop ? stopLocked() : b.dataset?.retry || b === retry ? retryLocked() : b === send ? sendLocked() : false; if (focused && (document.activeElement === document.body || !document.activeElement?.isConnected)) b.focus(); } }
   }
   // Retry reuses one idempotency key until the server gives a definite answer; every retry control shares it.
-  const retryAction = (b, acknowledged_base, approval) => mutate(b, async t => {
-    const skillShare = approval ?? reviewSessionSkillShare({...current.instructions, destination: current.execution?.destination}, 'retry this session');
+  const retryAction = (b, acknowledged_base, approvals) => mutate(b, async t => {
+    const skillShare = approvals?.skillShare ?? reviewSessionSkillShare({...current.instructions, destination: current.execution?.destination}, 'retry this session');
     if (skillShare === null) return;
+    const presetShare = approvals?.presetShare ?? reviewSessionPresetShare({...current.instructions,
+      preset: current.instructions?.plugins?.[0], destination: current.execution?.destination}, 'retry this session');
+    if (presetShare === null) return;
     const openedID = currentID; retryKey ||= globalThis.crypto.randomUUID(); storage.set(`session-retry-${currentID}`, retryKey);
-    try { const answer = await request(`/api/sessions/${enc(currentID)}/retry`, 'POST', {idempotency_key:retryKey, ...(acknowledged_base ? {acknowledged_base} : {}), ...(skillShare ? {skill_share: skillShare} : {})}); if (!live(t)) return; if (!answer.session_id) throw new Error('Retry outcome unknown; retry the same request.'); location.hash = `#/sessions/${enc(answer.session_id)}`; }
+    try { const answer = await request(`/api/sessions/${enc(currentID)}/retry`, 'POST', {idempotency_key:retryKey, ...(acknowledged_base ? {acknowledged_base} : {}), ...(skillShare ? {skill_share: skillShare} : {}), ...(presetShare ? {preset_share: presetShare} : {})}); if (!live(t)) return; if (!answer.session_id) throw new Error('Retry outcome unknown; retry the same request.'); location.hash = `#/sessions/${enc(answer.session_id)}`; }
     catch(e) {
       if (live(t) && e.code === 'base_advanced') {
         renderBaseAdvanced(ended, e.details || [], {nameFor: repoName,
           retainLabel: 'Retry on the saved base', regenerateLabel: 'Open plan',
-          onRetain: ack => retryAction(b, ack, skillShare),
+          onRetain: ack => retryAction(b, ack, {skillShare, presetShare}),
           onRegenerate: () => { location.hash = `#/plans/${enc(current.plan_id)}`; },
           onError: error => say(error.message)});
         return;
