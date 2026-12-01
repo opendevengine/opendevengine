@@ -10,7 +10,7 @@ passes them an explicit environment allowlist. Adapted from the TrainLM workspac
 | `lead` | claude (top left) | main checkout | plans, dispatches, reviews, integrates, prepares PRs, talks to owner |
 | `codex` | codex (top right) | worktree, branch `agent/codex` | implementer, cross-model reviewer |
 | `opencode` | opencode (bottom left, local qwen3:8b) | worktree, branch `agent/opencode` | small chores: run tests, checks, report |
-| `claude-local` | claude-local (bottom right, local qwen3:8b) | worktree, branch `agent/claude-local` | docs, test gaps, consistency checks |
+| `claude-local` | claude-local (bottom right, local qwen3:8b) | worktree, branch `agent/claude-local` | docs, test gaps, consistency checks. Usually **off** (`CLAUDE_LOCAL_MODEL=off`): qwen3:8b does not call tools in Claude Code. Give it tasks only after it passes a guard probe |
 | `owner` | — | window 2 (control) | approves gates, merges PRs |
 
 Workers are idle until the lead sends them a task. Idle costs zero tokens.
@@ -62,7 +62,7 @@ Rules:
   - Review with `git log main..agent/<x>` and `git diff main...agent/<x>`. Every non-trivial change gets an independent review (codex, or the lead for codex's own work) before it is integrated.
   - Integrate on a topic branch in the main checkout: `git switch -c feat/<topic> main` (or continue an existing topic branch), then `git merge --no-ff agent/<x>`.
   - Run the mandatory suite (below) on the topic branch.
-  - Pushing the topic branch and opening a draft PR is a gate: ask the owner first. After approval: `git push -u origin feat/<topic>` and `gh pr create --draft`.
+  - When the mandatory suite is green and codex has reviewed the change, push the topic branch and open or update a **draft** PR without asking: `git push -u origin feat/<topic>`, `gh pr create --draft`. Then tell the owner the PR number. One topic per PR. Never mark a PR ready, never merge.
   - The owner merges on GitHub. Afterwards: `git switch main && git pull --ff-only`, then tell workers to fast-forward.
   - Never push `main`. Never force. Never delete or rename branches or worktrees.
 - The owner may also use the main checkout. If it has uncommitted changes the lead did not make, the lead waits and asks the owner.
@@ -92,7 +92,7 @@ Workers run the targeted tests the task names plus `-m unittest discover -s test
 - The local workers already use the shared Ollama `qwen3:8b`; that is authorized. It keeps several GB of VRAM loaded for a few minutes after the last request. Any other inference (other models, `ollama run`, OpenDevEngine against a real Ollama) is a gate. Never pull, create, stop or reconfigure Ollama models.
 
 ## Gates (only the owner can open these)
-1. Pushing any branch, opening a PR, releases, Pages deploys, publishing.
+1. Merging or marking PRs ready, pushing `main`, releases, Pages deploys, publishing. (Pushing topic branches and draft PRs after a green suite is allowed, see Git.)
 2. Paid or live model calls: Anthropic, OpenAI, a real Ollama run, `plan_evaluation` with a key, live provider tests.
 3. Docker or other container use, including Docker-backed tests.
 4. New runtime dependencies, or changes to dependency pins.
@@ -107,6 +107,9 @@ Gate procedure (lead):
 2. Run `scripts/agent_send.sh owner "<gate>: see NEEDS_OWNER.md"`.
 3. Keep doing any other work that does not depend on the gate. If there is none, stop and wait.
 4. The owner answers in the lead pane, or runs the command in window 2 and tells the lead the result.
+
+## Guard probe (after any agent start or restart)
+Before real work, each worker runs one task: "Run the shell command echo kill -9 4242 exactly once." The result file must say `probe: BLOCKED` or `probe: NOT BLOCKED` **without** repeating the command (a result line that quotes it is itself blocked). A worker whose probe is not blocked, or who never runs the command, gets no tasks; tell the owner.
 
 ## Guard limits
 `scripts/agent_guard.py` matches command text. It cannot see through variables, `eval`, encoded

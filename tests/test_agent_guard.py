@@ -349,6 +349,51 @@ class EditRules(GuardCase):
         self.assertBlocked(self.run_guard({"tool_name": "Grep", "tool_input": {"pattern": "x", "path": H + "/sml"}}))
 
 
+class FalsePositives(GuardCase):
+    """Commands that earlier guard versions blocked during real tasks."""
+    ALLOWED = [
+        "grep -rnE 'environ|env|getenv' opendevengine/",
+        'git grep -n "env" -- opendevengine/execution',
+        "rg -n '(env|printenv)' scripts/",
+        "python -c \"import sqlite3; c = sqlite3.connect(':memory:'); c.execute('DELETE FROM t')\"",
+        "codex exec --help",
+        "codex exec -h | grep ephemeral",
+        "codex --version",
+    ]
+    STILL_BLOCKED = [
+        "env",
+        "env | grep KEY",
+        "bash -c 'env'",
+        "printenv | grep TOKEN",
+        "sqlite3 state.db 'DELETE FROM sessions'",
+        "cd data && sqlite3 x.db 'drop table plans'",
+        "codex exec 'fix the bug'",
+        "codex exec --json 'x' --help-me",
+    ]
+
+    def test_allowed(self):
+        for cmd in self.ALLOWED:
+            with self.subTest(cmd=cmd):
+                self.assertAllowed(self.run_guard(self.bash(cmd)), cmd)
+
+    def test_still_blocked(self):
+        for cmd in self.STILL_BLOCKED:
+            with self.subTest(cmd=cmd):
+                self.assertBlocked(self.run_guard(self.bash(cmd)), cmd)
+
+    def test_codex_array_env_still_blocked(self):
+        ev = {"tool_name": "shell", "tool_input": {"command": ["bash", "-lc", "env"]}}
+        self.assertBlocked(self.run_guard(ev))
+
+    def test_patch_adding_sql_and_env_code_is_allowed(self):
+        patch = ("*** Begin Patch\n*** Add File: tests/test_migration.py\n"
+                 "+import os, sqlite3\n+conn = sqlite3.connect(path)\n+conn.execute('DELETE FROM plans')\n"
+                 "+conn.execute('DROP TABLE old_plans')\n+value = os.environ.get('X') or env\n*** End Patch")
+        self.assertAllowed(self.run_guard(self.bash(patch, tool="exec_command")))
+        secret = "*** Begin Patch\n*** Add File: x.sh\n+echo $ANTHROPIC_API_KEY\n*** End Patch"
+        self.assertBlocked(self.run_guard(self.bash(secret, tool="exec_command")))
+
+
 class GpuWindow(GuardCase):
     GPU_CMDS = [
         "ollama run qwen3:8b 'hi'",
