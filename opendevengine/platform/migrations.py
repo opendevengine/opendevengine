@@ -54,6 +54,21 @@ MIGRATIONS += (Migration(15, "session_purge_publication_fence", (
 )),)
 from .execution_schema import EXECUTION_V16_SQL
 MIGRATIONS += (Migration(16, "ai_providers", EXECUTION_V16_SQL, rebuild_tables=True),)
+MIGRATIONS += (Migration(17, "customization_library", (
+    """CREATE TABLE customization_items (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind = 'skill'),
+        created_at INTEGER NOT NULL
+    )""",
+    """CREATE TABLE customization_revisions (
+        item_id TEXT NOT NULL REFERENCES customization_items(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL CHECK (revision > 0),
+        title TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (item_id, revision)
+    )""",
+)),)
 LATEST_VERSION = MIGRATIONS[-1].version
 
 

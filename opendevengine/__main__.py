@@ -21,6 +21,7 @@ from .platform.clock import now_ms
 from .platform.errors import PlatformError
 from .platform.workspace import apply_github_status, build_workspace_summary, build_health, apply_service_health
 from .api import error_status
+from .customizations_api import decode_body as decode_customization_body, is_items_path
 from .services import ApplicationServices
 from .platform.keyring_backend import OSKeyringBackend
 from .providers.validation import OLLAMA_URL_ENV, ollama_url, parse_ollama_url
@@ -45,6 +46,7 @@ ASSETS = {
     "/code-viewer.js": ("code-viewer.js", "text/javascript; charset=utf-8"),
     "/repositories.js": ("repositories.js", "text/javascript; charset=utf-8"),
     "/settings.js": ("settings.js", "text/javascript; charset=utf-8"),
+    "/settings-customizations.js": ("settings-customizations.js", "text/javascript; charset=utf-8"),
     "/settings-models.js": ("settings-models.js", "text/javascript; charset=utf-8"),
     "/settings-providers.js": ("settings-providers.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
@@ -222,6 +224,11 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.send_json(HTTPStatus.NOT_FOUND, {"error": "Page not found."})
             return
         try:
+            url = urlsplit(self.path)
+            customization = is_items_path(url.path)
+            if customization and method == "GET" and origin and origin != f"http://{self.headers['Host']}":
+                self.send_json(HTTPStatus.FORBIDDEN, {"error": "Use this workspace's local origin.", "code": "forbidden_host"})
+                return
             body = None
             if method != "GET":
                 if self.headers.get_content_type() != "application/json":
@@ -232,10 +239,11 @@ class RequestHandler(BaseHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length", "0"))
                 if length < 0 or length > 64 * 1024 or (length == 0 and method != "DELETE"):
                     raise ValueError()
-                body = json.loads(self.rfile.read(length)) if length else {}
+                raw = self.rfile.read(length) if length else b""
+                decode = decode_customization_body if customization else json.loads
+                body = decode(raw) if length else {}
                 if not isinstance(body, dict):
                     raise ValueError()
-            url = urlsplit(self.path)
             result = features.dispatch(method, url.path, url.query, body)
             if result is None:
                 self.send_json(HTTPStatus.NOT_FOUND, {"error": "Page not found."})

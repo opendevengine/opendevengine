@@ -1,7 +1,8 @@
 // Settings page: section navigation, GitHub setup through the App Manifest flow, privacy.
 import { button, el, toggleSwitch } from "./ui.js";
+import { createCustomizationsSection } from "./settings-customizations.js";
 
-const SECTIONS = [["github", "GitHub"], ["providers", "AI providers"], ["privacy", "Privacy"], ["health", "System health"]];
+const SECTIONS = [["github", "GitHub"], ["providers", "AI providers"], ["customizations", "Customizations"], ["privacy", "Privacy"], ["health", "System health"]];
 // The Models and Coding agent sections moved into AI providers; their old links land there.
 const MOVED = { models: "providers", agent: "providers" };
 const STORAGE_NEEDED = "GitHub setup needs saved storage and an unlocked secure key store. Start OpenDevEngine with --data-dir and unlock your keychain.";
@@ -174,6 +175,7 @@ export function createSettingsPage({ host, request, sections, submitForm = defau
       return wrap;
     },
     providers: () => sections.providers ?? el("p", "AI provider settings aren't available in this build."),
+    customizations: () => createCustomizationsSection(request),
     privacy,
     health: systemHealth,
   };
@@ -187,7 +189,10 @@ export function createSettingsPage({ host, request, sections, submitForm = defau
         if (link.dataset.section === id) link.setAttribute("aria-current", "page");
         else link.removeAttribute("aria-current");
       }
-      body.replaceChildren(builders[id]());
+      if (id !== "customizations" || body.dataset.section !== id) {
+        body.replaceChildren(builders[id]());
+        body.dataset.section = id;
+      }
       status.textContent = id === "github" ? githubStatusText(code) ?? "" : "";
     },
   };

@@ -1003,6 +1003,11 @@ dialog.modal::backdrop { background: #05060899; }
 .settings-body .setting-field { gap: 6px; font-size: 13px; font-weight: 500; color: var(--text); }
 .settings-body .setting-field :is(input, select, textarea) { min-height: 34px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); font-weight: 400; }
 .settings-body .setting-field :is(input, select, textarea):focus { border-color: var(--accent); }
+.skill-editor { display: grid; gap: var(--space-2); width: min(100%, 42rem); }
+.skill-editor textarea { resize: vertical; }
+.skill-list { list-style: none; margin: 0; padding: 0; max-width: 100%; }
+.skill-list button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.skill-library p:empty, .skill-list:empty { display: none; }
 /* A checkbox sits before its words, not under them. */
 .settings-body .setting-field:has(> input[type=checkbox]) { flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: var(--space-2); font-weight: 400; }
 .settings-body .setting-field > input[type=checkbox] { width: 16px; min-height: 16px; margin: 0; accent-color: var(--accent); }
