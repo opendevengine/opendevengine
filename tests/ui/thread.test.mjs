@@ -56,9 +56,19 @@ test("failed answers explain the cause in words and offer Retry", async () => {
   const { host, calls, render } = await setup();
   render({ messages: [user(), answer({ state: "failed", content: null, citations: [], error_code: "provider_timeout" })],
     runs: [{ id: "answer_1", assistant_message_id: "msg_a1", state: "failed", error_code: "provider_timeout" }] });
-  assert.match(visibleText(host), /Couldn't answer: the model took too long\. A smaller model, or one running on a GPU, may respond in time; choose it in Settings → Models\./);
+  assert.match(visibleText(host), /Couldn't answer: the model took too long\. A smaller model, or one running on a GPU, may respond in time; choose it in Settings → AI providers\./);
   host.querySelectorAll("button").find((x) => x.textContent === "Retry").click();
   assert.deepEqual(calls, [["onRetry", "answer_1"]]);
+});
+
+test("automatic request failures use the resolved intent when available", async () => {
+  const { host, render } = await setup();
+  for (const [resolved_intent, expected] of [[null, "Couldn't process the request"], ["plan", "Couldn't make the plan"], ["answer", "Couldn't answer"]]) {
+    render({ messages: [user(), answer({ state: "failed", content: null, citations: [], error_code: "invalid_output" })],
+      runs: [{ id: "answer_auto", assistant_message_id: "msg_a1", state: "failed", error_code: "invalid_output", intent: "auto", resolved_intent }] });
+    assert.ok(visibleText(host).includes(expected));
+    assert.ok(host.querySelectorAll("button").some((x) => x.textContent === "Retry"));
+  }
 });
 
 test("a failed plan request says the plan could not be made", async () => {
@@ -137,7 +147,7 @@ test("scope events appear in time order between messages", async () => {
 
 test("provider limits and refusals read as plain sentences", async () => {
   const mod = await import(`${url}?errors=1`);
-  assert.match(mod.errorWords("context_overflow"), /too large for this model's limits\. Lower its context token limit in Settings → Models/);
+  assert.match(mod.errorWords("context_overflow"), /too large for this model's limits\. Lower its context token limit in Settings → AI providers/);
   assert.match(mod.errorWords("provider_rate_limited"), /rate limit was reached/);
   assert.match(mod.errorWords("invalid_output"), /didn't pass validation/);
   assert.equal(mod.errorWords("some_new_code"), "some new code");
@@ -162,4 +172,16 @@ test("unconfigured execution has a visible explanation and editor fix link", asy
   assert.match(fix.textContent, /Execution and publication/);
   fix.click();
   assert.deepEqual(calls, [['onStartSession','p',{fix:true}]]);
+});
+
+
+test("Ask renders bold, ordered lists and code safely using shared Markdown", async()=>{
+  const {host,render}=await setup();
+  render({messages:[answer({content:'**Features**\n\n1. First\n2. Second\n\n```js\nconst x = 1;\n```\n\n<img src=x onerror=alert(1)>',citations:[]})]});
+  const msg=host.querySelector('.msg-assistant');
+  assert.equal(msg.querySelector('strong').textContent,'Features');
+  assert.equal(msg.querySelectorAll('ol li').length,2);
+  assert.equal(msg.querySelector('pre code').textContent,'const x = 1;');
+  assert.equal(msg.querySelector('img'),null);
+  assert.match(visibleText(msg),/<img src=x onerror=alert\(1\)>/);
 });

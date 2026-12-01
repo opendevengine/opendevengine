@@ -15,6 +15,9 @@ All notable user-visible changes are recorded here. The format follows
   or previously saved configuration.
 
 ### Changed
+- **Ask** uses a single **Send** action for answers, plans and refinements, with clarification
+  when needed. **Edit prompt** revises the full implementation prompt and saves a new plan
+  version for review. Validation checks on model revisions need re-approval.
 - **Settings → AI providers** replaces Models and Coding agent: add Claude (API key or
   `claude` login), Codex (OpenAI API key) or Local models (Ollama or OpenAI-compatible URL),
   then choose a provider for Plans & answers, Coding and Code search. Choosing Claude for

@@ -1,18 +1,19 @@
 // Renders an Ask conversation as a chat thread. Pure view: all actions go through handlers.
 import { readinessSentences } from "./plan-view.js";
-import { button, el } from "./ui.js";
+import { button, el, renderMarkdown } from "./ui.js";
 
 const ERROR_WORDS = {
-  provider_timeout: "the model took too long. A smaller model, or one running on a GPU, may respond in time; choose it in Settings → Models",
+  provider_timeout: "the model took too long. A smaller model, or one running on a GPU, may respond in time; choose it in Settings → AI providers",
   provider_unavailable: "the model isn't reachable",
   provider_unreachable: "the model isn't reachable",
-  context_overflow: "the question and sources were too large for this model's limits. Lower its context token limit in Settings → Models",
+  context_overflow: "the question and sources were too large for this model's limits. Lower its context token limit in Settings → AI providers",
   provider_rate_limited: "the model provider's rate limit was reached. Try again in a minute",
   provider_rejected: "the model provider refused the request",
-  invalid_output: "the model's reply didn't pass validation twice. Try again or rephrase",
+  invalid_output: "the model's reply didn't pass validation. Try again or rephrase",
   role_unassigned: "no model is set for answering questions",
   source_unavailable: "the repository source is no longer available",
   cancelled: "it was cancelled",
+  plan_version_changed: "the saved plan changed. Review its latest version and send a new request",
 };
 const DONE = new Set(["complete", "completed", "failed", "cancelled"]);
 
@@ -24,14 +25,9 @@ function shortName(name) {
   return String(name ?? "").split("/").pop();
 }
 
-// `text` with `inline code` spans.
+// Reuse the bounded text-only renderer used by Sessions. No HTML injection.
 function richText(text) {
-  const paragraph = el("p", undefined, "msg-text");
-  String(text ?? "").split(/(`[^`\n]+`)/).forEach((part) => {
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) paragraph.append(el("code", part.slice(1, -1)));
-    else if (part) paragraph.append(part);
-  });
-  return paragraph;
+  return renderMarkdown(text, "md ask-markdown");
 }
 
 function details(message) {
@@ -62,7 +58,11 @@ function assistant(message, view, handlers) {
     box.append(detail);
   } else if (message.state === "failed") {
     const run = view.runs.find((item) => item.assistant_message_id === message.id);
-    const failed = run?.intent === "plan" ? "Couldn't make the plan" : "Couldn't answer";
+    const intent = run?.resolved_intent ?? run?.intent;
+    const failed = intent === "refine" ? "Couldn't refine the plan"
+      : intent === "plan" ? "Couldn't make the plan"
+      : intent === "auto" ? "Couldn't process the request"
+      : "Couldn't answer";
     box.append(el("p", `${failed}: ${errorWords(message.error_code ?? run?.error_code)}.`, "msg-error"));
     if (run) button(box, "Retry", () => handlers.onRetry(run.id));
   } else if (message.state === "cancelled") {
@@ -117,7 +117,28 @@ function routingNode(routing, handlers) {
 
 function planCard(plan, view, handlers) {
   const card = el("div", undefined, "plan-card");
-  card.append(el("p", `📋 ${plan.title} · ${plan.steps ?? "?"} steps · v${plan.version ?? "?"}`, "plan-card-title"));
+  if (plan.prompt) {
+    card.classList.add("prompt-card");
+    const heading = el("div", undefined, "prompt-card-heading");
+    heading.append(el("strong", "Implementation prompt"), el("span", `v${plan.version ?? "?"}`, "prompt-version"));
+    const content = el("div", undefined, "prompt-card-body");
+    content.append(renderMarkdown(plan.prompt.goal, "md ask-markdown"));
+    if (plan.prompt.requirements.length) {
+      const list = el("ul");
+      for (const item of plan.prompt.requirements) list.append(el("li", String(item)));
+      content.append(list);
+    }
+    card.append(heading, content);
+    if (plan.prompt.questions.length) {
+      const question = el("div", undefined, "prompt-clarification");
+      question.append(el("strong", "Before we start"));
+      for (const item of plan.prompt.questions) question.append(el("p", String(item)));
+      question.append(el("p", "Reply in the conversation to clarify."));
+      card.append(question);
+    }
+  } else {
+    card.append(el("p", `📋 ${plan.title} · ${plan.steps ?? "?"} steps · v${plan.version ?? "?"}`, "plan-card-title"));
+  }
   if (view.staleScopeSincePlan?.planId === plan.id) {
     const scope = view.staleScopeSincePlan;
     const changes = [...(scope.addedNames || []).map(n=>`${n} was added`), ...(scope.removedNames || []).map(n=>`${n} was removed`)];
@@ -126,20 +147,38 @@ function planCard(plan, view, handlers) {
     card.append(stale);
   }
   const actions = el("div", undefined, "plan-card-actions");
-  button(actions, "View plan", () => handlers.onViewPlan(plan.id));
+  const promptFirst = Boolean(plan.prompt && handlers.onRefinePrompt);
+  const advanced = promptFirst ? el("details", undefined, "prompt-advanced") : actions;
+  if (promptFirst) {
+    if (handlers.onEditPrompt && plan.latest) {
+      const edit = button(actions, "Edit prompt", () => handlers.onEditPrompt(plan.id));
+      edit.disabled = Boolean(view.editingPlan || view.editDisabled || view.staleScopeSincePlan?.planId === plan.id);
+    }
+    const refine = button(actions, "Refine prompt", () => handlers.onRefinePrompt(plan.id));
+    refine.disabled = Boolean(view.editingPlan || view.editDisabled || view.staleScopeSincePlan?.planId === plan.id || view.plans.filter(p => p.prompt && p.latest && view.staleScopeSincePlan?.planId !== p.id).length !== 1);
+    advanced.append(el("summary", "Details & history"));
+  }
+  button(advanced, "View plan", () => handlers.onViewPlan(plan.id));
+  if (handlers.onEditPlan && plan.latest) {
+    const edit = button(advanced, promptFirst ? "Advanced plan editor" : "Edit plan", () => handlers.onEditPlan(plan.id));
+    edit.disabled = Boolean(view.editingPlan || view.editDisabled);
+  }
   const start = button(actions, "Start session", async (_event, control) => {
     if (control.disabled) return;
     control.disabled = true;
     try { await handlers.onStartSession(plan.id); }
-    finally { control.disabled = !plan.ready || view.staleScopeSincePlan?.planId === plan.id; }
+    finally { control.disabled = !plan.ready || Boolean(view.editingPlan || view.editDisabled) || view.staleScopeSincePlan?.planId === plan.id; }
   }, { variant: "primary" });
-  start.disabled = !plan.ready || view.staleScopeSincePlan?.planId === plan.id;
+  start.disabled = !plan.ready || Boolean(view.editingPlan || view.editDisabled) || view.staleScopeSincePlan?.planId === plan.id;
   if (!plan.ready && plan.reason) start.setAttribute("title", plan.reason);
   card.append(actions);
+  if (promptFirst) card.append(advanced);
   if (!plan.ready) {
     const codes = (plan.reason || '').split(', ').filter(Boolean);
-    const reason = el("p", readinessSentences({blocking_reasons: codes}).reasons.join(' ') || 'Review the plan before starting.', "plan-card-reason");
-    const fix = el("a", codes.includes('execution_not_configured') ? "Edit plan → Execution and publication" : "Review and fix plan");
+    const reason = el("p", promptFirst && codes.length === 1 && codes[0] === 'execution_not_configured'
+      ? 'Choose a tested execution profile before starting.'
+      : readinessSentences({blocking_reasons: codes}).reasons.join(' ') || 'Review the plan before starting.', "plan-card-reason");
+    const fix = el("a", promptFirst ? "Review setup" : codes.includes('execution_not_configured') ? "Edit plan → Execution and publication" : "Review and fix plan");
     fix.setAttribute("href", `#/plans/${encodeURIComponent(plan.id)}${plan.latest ? `/${encodeURIComponent(plan.latest)}` : ''}`);
     fix.addEventListener("click", event => { event.preventDefault(); handlers.onStartSession(plan.id, {fix: true}); });
     reason.append(' ', fix);

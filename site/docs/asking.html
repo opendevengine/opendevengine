@@ -28,18 +28,20 @@
 </header>
 <h2 id="route">Choose the repository</h2>
 <p>Name a repository in your question or attach it with <strong>+</strong>. When routing cannot choose, Ask requests a repository choice and shows matching terms for its suggestions. The waiting question and choice survive reloads and restarts in persistent mode.</p>
+<h2 id="send">Send a question or change request</h2>
+<p>Use <strong>Send</strong> for every request. Ask decides whether to answer a question, draft a new implementation plan or refine an existing plan. If the intended action or plan is unclear, Ask asks you to clarify.</p>
 <h2 id="citations">Inspect citations</h2>
 <p>Answers cite files and line ranges from indexed commits. Open a citation to see the recorded source, and check index freshness and coverage. Ask reads and calls your configured models; it never runs repository commands or edits files. Model output still needs your review.</p>
-<h2 id="plan">Generate and edit a plan</h2>
-<ol>
-<li>Describe the intended change with the target repository attached.</li>
-<li>Choose <strong>Generate plan</strong>.</li>
-<li>Inspect the findings, scope, changes, validation commands, risks and unanswered questions.</li>
-<li>Use <strong>Edit plan</strong> to make changes, then <strong>Save immutable version</strong>.</li>
-</ol>
-<p>Versions retain their source snapshots and content hashes. Starting a session uses the chosen version, not a silently updated plan.</p>
+<h2 id="plan">Review and refine a plan</h2>
+<p>Describe the intended change and select <strong>Send</strong>. Review the implementation prompt on the saved plan card. Open <strong>Details &amp; history</strong> to inspect the findings, scope, steps, validation commands, risks and unanswered questions.</p>
+<ul>
+<li>To refine the plan by message, describe what should change and select <strong>Send</strong>. When <strong>Refine prompt</strong> is available on the card, select it first to target the version you are reviewing.</li>
+<li>To rewrite the full implementation prompt, choose <strong>Edit prompt</strong>, revise the document and select <strong>Save prompt</strong>. Ask updates the plan to match and saves a new version for you to review.</li>
+</ul>
+<p>Each model revision resets validation approvals. Open <strong>Details &amp; history → Advanced plan editor</strong>, select <strong>Run this check</strong> for each command you approve and choose <strong>Save immutable version</strong>. The earlier version keeps its source snapshots and content hash.</p>
 <h2 id="ready">Make it ready to start</h2>
-<p>A launch needs one writable GitHub repository, usable source, current permissions, no blocking questions and a tested execution profile. With exactly one tested profile, new plans use it. With several, choose one under <strong>Edit plan → Execution and publication</strong> and save a new version.</p>
+<p>A launch needs one writable GitHub repository, usable source, current permissions, no blocking questions and a tested execution profile. With exactly one tested profile, new plans use it. With several, choose one under <strong>Execution and publication</strong> in the advanced plan editor and save a new version.</p>
+<p>Review the saved version before choosing <strong>Start session</strong>. Submitting a message or saving a plan in Ask only updates the conversation and plan. By default, you review the result in the session and choose <strong>Publish draft PR</strong> separately. Automatic draft publication requires explicit authorization in the saved plan before launch.</p>
 <p>If the base branch advanced, choose deliberately between retaining the saved base and regenerating the plan. A saved-base acknowledgement does not rebase the code. Multi-repository planning does not enable multi-repository writes.</p>
 <p>Next: <a href="sessions.html">start a session</a>.</p>
 <nav class="page-next" aria-label="Continue reading"><a href="indexing.html">← Repository indexing</a><a href="sessions.html">Implementation sessions →</a>

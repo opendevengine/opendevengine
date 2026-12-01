@@ -29,10 +29,10 @@ test('definite 4xx clears pending identity, keeps the draft and permits correcte
    if(m==='POST' && u.endsWith('/messages')){attempts.push(JSON.parse(o.body));return attempts.length===1?{status:rejection,body:{message:'Definite rejection'}}:{id:'run',state:'queued'};}
    return missing;
   });
-  input(b.field('Question'),'Original draft');b.button('Ask').click();await settle();
+  input(b.field('Question'),'Original draft');b.button('Send').click();await settle();
   assert.match(b.text(),/Definite rejection/);assert.equal(b.field('Question').value,'Original draft');assert.equal(b.button('Discard pending request'),undefined);assert.equal(b.window.sessionStorage.getItem('ask-pending-send'),null);
-  input(b.field('Question'),'Corrected draft');b.button('Ask').click();await settle();assert.notEqual(attempts[0].client_request_id,attempts[1].client_request_id);
-  b.window.location.hash='#/ask/b';await settle();input(b.field('Question'),'Other conversation');b.button('Ask').click();await settle();assert.equal(attempts.length,3);
+  input(b.field('Question'),'Corrected draft');b.button('Send').click();await settle();assert.notEqual(attempts[0].client_request_id,attempts[1].client_request_id);
+  b.window.location.hash='#/ask/b';await settle();input(b.field('Question'),'Other conversation');b.button('Send').click();await settle();assert.equal(attempts.length,3);
  }
 });
 
@@ -44,12 +44,35 @@ test('network/5xx ambiguity preserves client ID across reload; explicit discard 
    if(u.endsWith('/messages')){attempts.push(JSON.parse(o.body));if(kind==='network')throw new Error('Network lost');return {status:503,body:{message:'Service unavailable'}};}
    return missing;
   };
-  let b=await boot(respond,{sessionStorage});input(b.field('Question'),'Keep ambiguous draft');b.button('Ask').click();await settle();
+  let b=await boot(respond,{sessionStorage});input(b.field('Question'),'Keep ambiguous draft');b.button('Send').click();await settle();
   assert.ok(b.button('Discard pending request'));assert.ok(sessionStorage.getItem('ask-pending-send'));
-  b=await boot(respond,{sessionStorage});assert.equal(b.field('Question').value,'Keep ambiguous draft');b.button('Ask').click();await settle();assert.equal(attempts[0].client_request_id,attempts[1].client_request_id);
+  b=await boot(respond,{sessionStorage});assert.equal(b.field('Question').value,'Keep ambiguous draft');b.button('Send').click();await settle();assert.equal(attempts[0].client_request_id,attempts[1].client_request_id);
   b.button('Discard pending request').click();await settle();assert.equal(b.field('Question').value,'Keep ambiguous draft');assert.equal(sessionStorage.getItem('ask-pending-send'),null);
-  input(b.field('Question'),'New deliberate request');b.button('Ask').click();await settle();assert.notEqual(attempts[1].client_request_id,attempts[2].client_request_id);
+  input(b.field('Question'),'New deliberate request');b.button('Send').click();await settle();assert.notEqual(attempts[1].client_request_id,attempts[2].client_request_id);
  }
+});
+
+
+test('unified Send reconciles legacy uncertain submissions with their original intent and key',async()=>{
+  for(const intent of ['answer','plan']){
+    const sessionStorage=storage();
+    const attempt={conversation:'a',content:'Legacy pending request',intent,client_request_id:'legacy-key'};
+    sessionStorage.setItem('ask-pending-send',JSON.stringify(attempt));
+    const sent=[];
+    const b=await boot((m,u,o)=>{
+      if(u==='/api/conversations')return {items:[conversation()]};
+      if(u==='/api/conversations/a')return conversation();
+      if(u==='/api/settings/model-roles')return {roles:{ask:{status:intent==='plan'?'unassigned':'ready'},planning:{status:'ready'}}};
+      if(m==='POST' && u.endsWith('/messages')){sent.push(JSON.parse(o.body));return {id:'run',state:'queued'};}
+      return missing;
+    },{sessionStorage});
+    await settle(10);
+    assert.equal(b.field('Question').value,attempt.content);
+    assert.equal(b.button('Send').disabled,false);
+    b.button('Send').click();await settle(20);
+    assert.deepEqual(sent,[{content:attempt.content,intent,client_request_id:attempt.client_request_id}]);
+    assert.equal(sessionStorage.getItem('ask-pending-send'),null);
+  }
 });
 
 test('first history failure keeps one working persistent workspace and recovers history and saved URL',async()=>{
@@ -61,9 +84,9 @@ test('first history failure keeps one working persistent workspace and recovers 
   return missing;
  },{app:true});
  assert.ok(b.panel);assert.equal(b.document.querySelectorAll('.persistent-ask').length,1);assert.equal(b.document.getElementById('thread').parentNode.hidden,true);
- assert.match(b.text(),/Conversation history unavailable/);assert.match(b.text(),/Conversation unavailable/);assert.equal(b.button('Ask'),undefined);
+ assert.match(b.text(),/Conversation history unavailable/);assert.match(b.text(),/Conversation unavailable/);assert.equal(b.button('Send'),undefined);
  historyFails=false;b.button('Retry conversation history').click();await settle();assert.equal(b.document.getElementById('recent-list').querySelectorAll('a').filter(n=>n.getAttribute('href')==='#/ask/a').length,1);assert.equal(b.button('Retry conversation history'),undefined);
- pageFails=false;b.button('Retry saved page').click();await settle();assert.ok(b.button('Ask'));assert.match(b.text(),/Conversation a/);
+ pageFails=false;b.button('Retry saved page').click();await settle();assert.ok(b.button('Send'));assert.match(b.text(),/Conversation a/);
 });
 
 test('missing saved conversation/plan URL and malformed/non-404 history keep recoverable panels',async()=>{
@@ -75,8 +98,8 @@ test('missing saved conversation/plan URL and malformed/non-404 history keep rec
     if(u.startsWith('/api/plans/') || u==='/api/conversations/missing')return recover?(hash.includes('plans')?plan():conversation('missing')):{status,body:{message:'Saved page missing'}};
     return missing;
    },{hash});
-   assert.ok(b.panel);assert.match(b.text(),/unavailable/);assert.equal(b.button('Ask'),undefined);assert.equal(b.button('Start session'),undefined);
-   recover=true;b.button('Retry saved page').click();await settle();assert.ok(b.button(hash.includes('plans')?'Save immutable version':'Ask'));
+   assert.ok(b.panel);assert.match(b.text(),/unavailable/);assert.equal(b.button('Send'),undefined);assert.equal(b.button('Start session'),undefined);
+   recover=true;b.button('Retry saved page').click();await settle();assert.ok(b.button(hash.includes('plans')?'Save immutable version':'Send'));
   }
  }
  for(const value of [{}, {status:500,body:{message:'Offline'}}]){
@@ -93,7 +116,7 @@ test('navigation clears stale Ask and plan actions during delayed/error GETs and
    if(u==='/api/conversations/b')return new Promise((resolve,rejectFn)=>{reject=rejectFn;lateResolve=resolve;});
    return missing;
   },{hash});
-  const old=hash.includes('plans')?[b.button('Save immutable version'),b.button('Start session')]:[b.button('Ask'),b.button('Generate plan')];
+  const old=hash.includes('plans')?[b.button('Save immutable version'),b.button('Start session')]:[b.button('Send')];
   b.window.location.hash='#/ask/b';await settle();assert.match(b.text(),/Loading saved Ask/);for(const button of old)button.click();await settle();assert.deepEqual(writes,[]);
   reject(new Error('B unavailable'));await settle();assert.match(b.text(),/Conversation unavailable/);for(const button of old)button.click();await settle();assert.deepEqual(writes,[]);
   b.button('Retry saved page').click();await settle();b.window.location.hash='#/ask/a';await settle();lateResolve(conversation('b'));await settle();assert.match(b.text(),/Conversation a/);assert.doesNotMatch(b.text(),/Conversation b/);
@@ -134,7 +157,7 @@ test('an unscoped question routes first, asks which repository, then scopes and 
   if(m==='POST' && u.endsWith('/messages')){sent.push(JSON.parse(o.body));return {id:'run',state:'queued'};}
   return missing;
  });
- input(b.field('Question'),'request');b.button('Ask').click();await settle();
+ input(b.field('Question'),'request');b.button('Send').click();await settle();
  assert.match(b.text(),/Which repository\?/);assert.equal(sent.length,0,'nothing is sent before a repository is chosen');assert.equal(b.field('Question').value,'request');
  b.choice('candidate').click();await settle(20);
  assert.deepEqual(mutations,[{repository_ids:['suggested'],expected_revision:1}]);
@@ -301,7 +324,7 @@ test('a failed repository choice or retry is reported and keeps the pending ques
   return missing;
  });
  b.button('Retry').click();await settle();assert.match(b.text(),/Retry queue offline/);
- input(b.field('Question'),'request');b.button('Ask').click();await settle();
+ input(b.field('Question'),'request');b.button('Send').click();await settle();
  b.choice('candidate').click();await settle(20);
  assert.match(b.text(),/Scope store offline/);assert.match(b.text(),/Which repository\?/,'the choice stays available');assert.equal(b.field('Question').value,'request');
 });
