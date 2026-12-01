@@ -1,11 +1,12 @@
 import { limitsText } from "./sessions.js";
 import { createComposer } from "./composer.js";
-import { renderThread } from "./thread.js";
+import { errorWords, renderThread } from "./thread.js";
 import { renderPlanDocument, renderBaseAdvanced } from "./plan-view.js";
 import { rememberRepositories } from "./repo-source.js";
 import { relativeTime } from "./ui.js";
 import { openSource } from "./code-viewer.js";
 import { renderSetup } from "./setup.js";
+import { createAskSkillPicker } from "./ask-skills.js";
 // Persistent Ask consumes the frozen AskAPI; source and model output are always text.
 const el = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; return n; };
 const enc = encodeURIComponent;
@@ -48,6 +49,9 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
   const persistAttempt = () => { try { if(sendAttempt) window.sessionStorage?.setItem('ask-pending-send',JSON.stringify(sendAttempt)); else window.sessionStorage?.removeItem('ask-pending-send'); } catch {} }; const launchKeys = new Map(); const promptDrafts=new Map(); const scopeDrafts=new Map();
   const say = error => { status.textContent = error instanceof Error ? error.message : error; };
   async function regenerateSavedPlan(version, conversationId) {
+    if (version.generation?.skill_pins?.length) {
+      throw new Error('Open Ask and attach the skills you want to use before generating a new plan.');
+    }
     const c = version.content;
     const conversation = conversationId ? {id: conversationId} : await request('/api/conversations', 'POST', {repository_ids: c.repositories.map(r => r.repository_id)});
     await request(`/api/conversations/${enc(conversation.id)}/messages`, 'POST', {content:c.user_request, intent:'plan', client_request_id:globalThis.crypto.randomUUID()});
@@ -195,6 +199,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     for (const chip of chips.filter(chip => !chip.missing)) { const r = contexts.get(chip.id); info.append(el('p', `${chip.name} · ${r.status} · ${coverageText(r.active_snapshot?.coverage)}${r.active_snapshot?.revision ? ` · base ${String(r.active_snapshot.revision).slice(0, 7)}` : ''} · changes ${r.implementation_enabled ? 'allowed' : 'not allowed'}`)); }
     body.append(info);
     const modelRoles = request('/api/settings/model-roles');
+    const skillPicker = createAskSkillPicker(request);
     modelRoles.then(settings => { if (token !== epoch) return; const r = settings.roles?.ask || {};
       info.append(el('p', `Answering model: ${r.model || 'unknown'} · ${destinationText(r.destination)} · local-only ${settings.settings?.local_only === true ? 'on' : settings.settings?.local_only === false ? 'off' : 'unknown'}`));
       if (r.model) header({title: c.title || 'Untitled conversation', pills: [...chips.map(chip => ({text: chip.name})), {text: `${r.model} · ${r.destination?.kind || 'unknown'}`, tone: 'ok'}]}); }, () => {});
@@ -386,7 +391,10 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       if (!pendingQuestion) return;
       const {intent} = pendingQuestion, text = composer.value.trim();
       pendingQuestion = null;
-      try { window.sessionStorage?.removeItem(`ask-route-intent:${id}`); } catch {}
+      try {
+        window.sessionStorage?.removeItem(`ask-route-intent:${id}`);
+        window.sessionStorage?.removeItem(`ask-route-skills:${id}`);
+      } catch {}
       if (!text) { draw(); return; }
       await send(text, intent);
       if (composer.value.trim() === text) composer.setValue('');
@@ -407,7 +415,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       rememberRepositories(c.repository_ids);
       draw();
     }
-    async function send(content, intent, refinementTarget = null) {
+    async function send(content, intent, refinementTarget = null, selection = skillPicker.selection()) {
       if (inlineEditing && !(intent==='refine' && refinementTarget)) throw new Error('Save or discard plan edits before sending.');
       // A skipped send must throw: the composer treats a normal return as sent and clears the text.
       if(pending || retrying)throw new Error('Still submitting the previous request.');
@@ -418,25 +426,38 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         intent=sendAttempt.intent;
         refinementTarget=sendAttempt.refinement_target ?? null;
       }
+      if (sendAttempt?.conversation === id) {
+        selection = sendAttempt.skill_pins ? {skill_pins: sendAttempt.skill_pins, skill_shares: sendAttempt.skill_shares} : {};
+      }
       if (!refinementTarget && !(c.repository_ids || []).length) {
         const r = await request('/api/route', 'POST', {prompt: content, conversation_id: id, pinned_repository_ids: []}); if (token !== epoch) return;
         const status = r.status ?? r.state;
         routing = {state: status, candidates: (r.candidates || []).filter(x => status !== 'resolved' || (r.selected_repository_ids || []).includes(x.repository_id))};
         // The routing card explains what to do; the silent error only keeps the text in the composer.
-        if (status !== 'resolved' || !(r.selected_repository_ids || []).length) { pendingQuestion = {text: content, intent}; try { window.sessionStorage?.setItem(`ask-route-intent:${id}`, intent); } catch {} draw(); throw Object.assign(new Error(status === 'no_match' ? 'No repository matched. Choose repositories with +.' : 'Choose a repository to continue.'), {silent: true}); }
+        if (status !== 'resolved' || !(r.selected_repository_ids || []).length) {
+          pendingQuestion = {text: content, intent};
+          try {
+            window.sessionStorage?.setItem(`ask-route-intent:${id}`, intent);
+            window.sessionStorage?.setItem(`ask-route-skills:${id}`, JSON.stringify(selection));
+          } catch {}
+          draw();
+          throw Object.assign(new Error(status === 'no_match' ? 'No repository matched. Choose repositories with +.' : 'Choose a repository to continue.'), {silent: true});
+        }
         await scopeTo(r.selected_repository_ids);
       }
       const sameTarget = (a,b) => (a?.plan_id??null)===(b?.plan_id??null) && (a?.version_id??null)===(b?.version_id??null);
       if(sendAttempt && (sendAttempt.content!==content || sendAttempt.intent!==intent || sendAttempt.conversation!==id || !sameTarget(sendAttempt.refinement_target,refinementTarget))) throw new Error('Resolve the uncertain request by retrying the same content and action before submitting another.');
-      sendAttempt ||= {conversation:id,content,intent,client_request_id:globalThis.crypto.randomUUID(),...(refinementTarget?{refinement_target:refinementTarget}:{})}; persistAttempt(); pending=true;
+      sendAttempt ||= {conversation:id,content,intent,client_request_id:globalThis.crypto.randomUUID(),...(refinementTarget?{refinement_target:refinementTarget}:{}),...selection}; persistAttempt(); pending=true;
       renderPending();
       try {
-        await request(`/api/conversations/${enc(id)}/messages`,'POST',{content,intent,client_request_id:sendAttempt.client_request_id,...(refinementTarget?{refinement_target:refinementTarget}:{})});
+        const {conversation, ...payload} = sendAttempt;
+        await request(`/api/conversations/${enc(id)}/messages`,'POST',payload);
       } catch(error) {
         if(error.status>=400 && error.status<500){sendAttempt=null;persistAttempt();renderPending();}
         if (intent === 'refine_followup' && error.code === 'plan_version_changed') {
           throw new Error('The saved prompt changed. Reload the conversation and review the latest version before refining.');
         }
+        if (error.code?.startsWith('skill_')) throw Object.assign(new Error(errorWords(error.code)), {code: error.code});
         throw error;
       } finally {pending=false;}
       sendAttempt=null;persistAttempt();renderPending();
@@ -470,9 +491,13 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       let intent = 'auto'; try { intent = window.sessionStorage?.getItem(`ask-route-intent:${id}`) || 'auto'; } catch {}
       pendingQuestion = {text: waiting.prompt, intent};
       if (!composer.value.trim()) composer.setValue(waiting.prompt);
+      try {
+        skillPicker.restore(JSON.parse(window.sessionStorage?.getItem(`ask-route-skills:${id}`) || '{}'));
+      } catch {}
     }
     let roleSettings;
     composerGate = () => {
+      skillPicker.setLocked(sendAttempt?.conversation === id);
       if (token === epoch && roleSettings) {
         gateModels(composer, roleSettings,
           sendAttempt?.conversation === id ? sendAttempt.intent : refinementTarget ? 'refine_followup' : 'auto');
@@ -480,17 +505,32 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     };
     modelRoles.then(settings => {
       roleSettings = settings;
-      if (token === epoch) composerGate?.();
+      if (token === epoch) {
+        skillPicker.setRoles(settings);
+        composerGate?.();
+      }
     }, () => {});
+    if (sendAttempt?.conversation === id) {
+      skillPicker.setLocked(true);
+      skillPicker.restore(sendAttempt);
+    }
     if (composer.value.trim()) draft = true;
-    body.append(composer.root, inlineHost);
+    body.append(skillPicker.root, composer.root, inlineHost);
     composerHandle = composer;
     draw();
     enrichPlans(c, token).then(list => { if (token !== epoch) return; plans = list; draw(); });
     const active = activeRuns().length > 0;
     composer.setBusy(active);
     let autosend=null;try{autosend=JSON.parse(window.sessionStorage?.getItem('ask-autosend')||'null');}catch{}
-    if(autosend?.conversation===id){try{window.sessionStorage?.removeItem('ask-autosend');}catch{}send(autosend.text,autosend.intent).catch(error=>{composer.setValue(autosend.text);if(error.silent)composer.announce(error.message);else say(error);});}
+    if (autosend?.conversation === id) {
+      try { window.sessionStorage?.removeItem('ask-autosend'); } catch {}
+      const selection = autosend.selection ?? {};
+      if (selection.skill_pins) skillPicker.restore(selection);
+      send(autosend.text, autosend.intent, null, selection).catch(error => {
+        composer.setValue(autosend.text);
+        if (error.silent) composer.announce(error.message); else say(error);
+      });
+    }
     async function poll() {
       try {
         const runs=await Promise.all(activeRuns().map(r=>request(`/api/answer-runs/${enc(r.id)}`)));
@@ -500,7 +540,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           const focused=document.activeElement;
           const editing=['INPUT','TEXTAREA','SELECT'].includes(focused?.tagName) || focused?.isContentEditable;
           const within=inside(body,focused);
-          if(!draft && !editing){await load();if(within && token+1===epoch){const heading=body.querySelector('h3');if(heading){heading.setAttribute('tabindex','-1');heading.focus();}}}
+          if(!draft && !editing && !skillPicker.selection().skill_pins){await load();if(within && token+1===epoch){const heading=body.querySelector('h3');if(heading){heading.setAttribute('tabindex','-1');heading.focus();}}}
           else {
             // Keep the message box (and anything typed) in place; only refresh the thread.
             const fresh=await request(`/api/conversations/${enc(id)}`);if(token!==epoch)return;
@@ -532,7 +572,14 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     body.replaceChildren(setupHost, heading);
     const token = epoch;
     let composer = null, roles = null;
-    const gate = settings => { roles = settings; if (composer && token === epoch) gateModels(composer, settings); };
+    const skillPicker = createAskSkillPicker(request);
+    const gate = settings => {
+      roles = settings;
+      if (composer && token === epoch) {
+        skillPicker.setRoles(settings);
+        gateModels(composer, settings);
+      }
+    };
     renderSetup(setupHost, {request, onRoles: gate}).catch(() => setupHost.replaceChildren());
     composer = createComposer({request, draftKey: 'ask-draft:new', label: 'Question or planning request',
       actions: [{label: 'Send', intent: 'auto', variant: 'primary'}],
@@ -540,13 +587,14 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       onScopeChange: async () => {},
       onCancel: async () => {},
       onSend: async ({text, repositoryIds, intent}) => {
+        const selection = skillPicker.selection();
         const created = await request('/api/conversations', 'POST', {title: titleFrom(text), repository_ids: repositoryIds});
         rememberRepositories(repositoryIds);
-        try { window.sessionStorage?.removeItem('ask-draft:new'); window.sessionStorage?.setItem('ask-autosend', JSON.stringify({conversation: created.id, intent, text})); } catch {}
+        try { window.sessionStorage?.removeItem('ask-draft:new'); window.sessionStorage?.setItem('ask-autosend', JSON.stringify({conversation: created.id, intent, text, selection})); } catch {}
         draft = false; acceptedHash = `#/ask/${enc(created.id)}`; location.hash = acceptedHash; await load(); await refreshHistory();
       }});
     const hint = el('p', 'Pick repositories with + or type @, or just ask and OpenDevEngine suggests them. Ask plans changes; it never edits your code.'); hint.className = 'landing-hint';
-    body.append(composer.root, hint);
+    body.append(skillPicker.root, composer.root, hint);
     composerHandle = composer;
     if (roles) gate(roles);
     else request('/api/settings/model-roles').then(settings => { if (!roles) gate(settings); }, () => {});

@@ -35,6 +35,12 @@ class ProfileDeleted(ProviderError):
     default_message = 'Provider profile was deleted.'
 
 
+class ProviderTargetChanged(ProviderError):
+    code = 'provider_target_changed'
+    http_status = 409
+    default_message = 'The model destination changed before sending.'
+
+
 class ProfileNameConflict(ProviderError):
     code = 'profile_name_conflict'
     http_status = 409
@@ -148,7 +154,7 @@ class ProviderCancelled(ProviderError):
 
 
 ALL_ERRORS = (
-    ProviderValidationError, ProfileNotFound, ProfileDeleted, ProfileNameConflict, RoleUnassigned,
+    ProviderValidationError, ProfileNotFound, ProfileDeleted, ProfileNameConflict, RoleUnassigned, ProviderTargetChanged,
     PersistenceRequired, CredentialUnavailable, DestinationNotAllowed, SourceSharingNotAllowed,
     UnsupportedCapability, ProviderAuth, ModelNotFound, ContextOverflow, ProviderRateLimited,
     ProviderTimeout, ProviderUnavailable, ProviderRejected, UpstreamRedirect, InvalidOutput,

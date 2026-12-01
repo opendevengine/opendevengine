@@ -28,7 +28,7 @@ from .claude_cli import ENDPOINT as CLAUDE_CLI_ENDPOINT, ClaudeCliTransport
 from .errors import (ContextOverflow, CredentialUnavailable, DestinationNotAllowed, InvalidOutput,
                      ModelNotFound, PersistenceRequired, ProfileDeleted, ProfileNameConflict,
                      ProfileNotFound, ProviderAuth, ProviderCancelled, ProviderError,
-                     ProviderRateLimited, ProviderRejected, ProviderTimeout, ProviderUnavailable,
+                     ProviderRateLimited, ProviderRejected, ProviderTargetChanged, ProviderTimeout, ProviderUnavailable,
                      ProviderValidationError, RoleUnassigned, SourceSharingNotAllowed,
                      UnsupportedCapability, UpstreamRedirect)
 from .transport import (ResponseTooLarge, TransportCancelled, TransportRequest, TransportTimeout,
@@ -625,12 +625,15 @@ class ProviderService:
             pass
         return record
 
-    def _execute(self, target, kind, body, secret, *, purpose, subject, cancel_event, max_bytes, parse):
+    def _execute(self, target, kind, body, secret, *, purpose, subject, cancel_event, max_bytes, parse,
+                 before_dispatch=None):
         """Send once (no hidden retries/fallback); record usage for every sent attempt."""
         if cancel_event is not None and cancel_event.is_set():
             raise ProviderCancelled()
         adapter = ADAPTER_IMPLEMENTATIONS[target['adapter']]
         path = adapter.chat_path if kind == 'chat' else adapter.embed_path
+        if before_dispatch is not None:
+            before_dispatch()
         try:
             payload = self._send(target, path, body, secret, cancel_event=cancel_event, max_bytes=max_bytes)
             value, usage = parse(payload)
@@ -645,7 +648,8 @@ class ProviderService:
             raise fail('cancel_event')
         return value
 
-    def _generate_with(self, target, messages, total_chars, schema, secret, *, purpose, subject, cancel_event):
+    def _generate_with(self, target, messages, total_chars, schema, secret, *, purpose, subject, cancel_event,
+                       before_dispatch=None):
         config = target['config']
         if total_chars > config['context_limit'] * CHARS_PER_TOKEN_ESTIMATE:
             raise ContextOverflow()
@@ -663,13 +667,14 @@ class ProviderService:
             return (text, parsed), usage
 
         (text, parsed), usage = self._execute(target, 'chat', body, secret, purpose=purpose, subject=subject,
-                                              cancel_event=cancel_event, max_bytes=CHAT_RESPONSE_LIMIT, parse=parse)
+                                              cancel_event=cancel_event, max_bytes=CHAT_RESPONSE_LIMIT, parse=parse,
+                                              before_dispatch=before_dispatch)
         return {'text': text, 'json': parsed, 'profile_version_id': target['id'], 'model': target['model'],
                 'destination': target['destination'], 'usage': usage}
 
     @_storage_boundary
     def generate(self, role, messages, *, schema=None, contains_source=True, local_only=False,
-                 cancel_event=None, purpose=None, subject=None):
+                 cancel_event=None, purpose=None, subject=None, expected_target=None, before_dispatch=None):
         role = validate_role(role)
         messages, total_chars = validate_messages(messages)
         schema = validate_schema(schema)
@@ -684,6 +689,9 @@ class ProviderService:
                 raise RoleUnassigned()
             profile = self._profile_row(conn, assignment['profile_id'])
             target = self._call_target(conn, self._version_row(conn, profile['active_version_id']))
+            if expected_target is not None and expected_target != {
+                    'version_id': target['id'], 'destination': target['destination']}:
+                raise ProviderTargetChanged()
         capabilities = target['config']['capabilities']
         if 'chat' not in capabilities:
             raise UnsupportedCapability(detail={'capability': 'chat'})
@@ -692,7 +700,7 @@ class ProviderService:
         self._enforce_policy(target, local_only=local_only, contains_source=contains_source)
         secret = self._resolve_secret(target['secret_ref'])
         return self._generate_with(target, messages, total_chars, schema, secret, purpose=purpose,
-                                   subject=subject, cancel_event=cancel_event)
+                                   subject=subject, cancel_event=cancel_event, before_dispatch=before_dispatch)
 
     def _embed_with(self, target, texts, dimensions, secret, *, purpose, subject, cancel_event):
         config = target['config']

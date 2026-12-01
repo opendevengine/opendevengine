@@ -61,6 +61,54 @@ test("first send from the landing page creates a titled conversation with chosen
   assert.deepEqual(b.recent.map((r) => r.title), ["What does storefront-app do and how is it structured?"]);
 });
 
+test("Ask previews the selected skill as text and reuses its exact destination approval on an uncertain Send", async () => {
+  const pin = { id: "skill_example", revision: 2, digest: "a".repeat(64) };
+  const share = { version_id: "pver_previewed", host: "model.example.invalid" };
+  const skill = { ...pin, title: "Review guide", text: "<img src=x onerror=alert(1)>" };
+  const conversation = { id: "c", title: "Confirmation", scope_revision: 1,
+    repository_ids: ["gh:1"], messages: [], runs: [], plans: [] };
+  const posts = [];
+  const b = await boot((method, path, options) => {
+    if (path === "/api/conversations") return { items: [conversation] };
+    if (path === "/api/conversations/c") return conversation;
+    if (path === "/api/repositories/gh%3A1/context") return REPOS["gh:1"];
+    if (path === "/api/settings/model-roles") return { roles: {
+      ask: { status: "ready", version_id: share.version_id, model: "remote", destination: { kind: "remote", host: share.host } },
+    } };
+    if (path === "/api/customizations/items?limit=25") return { items: [skill], next_cursor: null };
+    if (path === "/api/customizations/items/skill_example?revision=2") return skill;
+    if (method === "POST" && path === "/api/conversations/c/messages") {
+      posts.push(JSON.parse(options.body));
+      if (posts.length === 1) return { status: 500, body: { code: "internal" } };
+      return { id: "run", state: "queued" };
+    }
+    return { status: 404, body: { code: "not_found" } };
+  }, { hash: "#/ask/c" });
+  b.button("Skills").click();
+  await settle();
+  b.button("Review guide").click();
+  await settle();
+  assert.equal(b.ui.panel.querySelector(".ask-skills pre").textContent, skill.text);
+  assert.equal(b.ui.panel.querySelector(".ask-skills img"), null);
+  b.button("Attach this revision").click();
+  const checkbox = b.ui.panel.querySelector(".ask-skills fieldset input");
+  assert.equal(checkbox.checked, false);
+  assert.match(visibleText(b.ui.panel), /Share with model\.example\.invalid/);
+  checkbox.click();
+  input(b.ui.panel.querySelector(".composer-v2 textarea"), "Explain confirmation");
+  b.button("Send").click();
+  await settle(25);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].skill_pins, [pin]);
+  assert.deepEqual(posts[0].skill_shares, [share]);
+  assert.equal(JSON.stringify(posts[0]).includes(skill.text), false);
+  assert.equal(b.button("Skills").disabled, true);
+  b.button("Send").click();
+  await settle(40);
+  assert.deepEqual(posts, [posts[0], posts[0]]);
+  assert.doesNotMatch(visibleText(b.ui.panel), /1 selected/);
+});
+
 test("adding a 5th repository mid-conversation patches scope, logs it and marks the plan stale", async () => {
   let c = { id: "c", title: "Deploy flow", scope_revision: 4, repository_ids: ["gh:1", "gh:2", "gh:3", "gh:4"], runs: [],
     messages: [{ id: "m1", role: "user", content: "Plan it", state: "complete", created_at: 1 }], plans: [{ id: "plan_1", title: "Deploy plan", latest_version_id: "v1", created_at: 2 }] };
