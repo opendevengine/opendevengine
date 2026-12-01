@@ -28,33 +28,36 @@ def decode_body(raw):
 
 
 class CustomizationsAPI:
-    def __init__(self, store):
-        self.skills = SkillLibrary(store)
+    def __init__(self, store, *, index=None):
+        self.skills = SkillLibrary(store, index=index)
 
     def dispatch(self, method, path, query, body):
         if path == ITEMS_PATH:
             if method == 'GET':
-                params = query_fields(query, {'limit', 'cursor'})
+                params = query_fields(query, {'limit', 'cursor', 'kind', 'conversation_id'})
                 return APIResponse(200, self.skills.list(limit=page_limit(params.get('limit', 50)),
-                                                         cursor=params.get('cursor')))
+                    cursor=params.get('cursor'), kind=params.get('kind', 'skill'),
+                    conversation_id=params.get('conversation_id')))
             if method == 'POST':
-                return APIResponse(201, self.skills.create(**fields(body, _CONTENT_FIELDS, _CONTENT_FIELDS)))
+                keys = _CONTENT_FIELDS | {'kind', 'scope_kind', 'scope_id', 'scope_revision', 'expires_at'}
+                return APIResponse(201, self.skills.create(**fields(body, keys, _CONTENT_FIELDS)))
             return None
         match = _ITEM_PATH.fullmatch(path)
         if match is None:
             return None
         ident = match[1]
         if method == 'GET':
-            params = query_fields(query, {'revision'})
+            params = query_fields(query, {'revision', 'conversation_id'})
             revision = params.get('revision')
             if revision is not None:
                 if re.fullmatch(r'[1-9][0-9]{0,18}', revision) is None:
                     raise ValueError('Invalid revision.')
                 revision = int(revision)
-            return APIResponse(200, self.skills.get(ident, revision=revision))
+            return APIResponse(200, self.skills.get(ident, revision=revision,
+                                                     conversation_id=params.get('conversation_id')))
         if method == 'PATCH':
             keys = _CONTENT_FIELDS | {'expected_revision'}
-            return APIResponse(200, self.skills.revise(ident, **fields(body, keys, keys)))
+            return APIResponse(200, self.skills.revise(ident, **fields(body, keys | {'expires_at'}, keys)))
         if method == 'DELETE':
             keys = {'expected_revision'}
             self.skills.delete(ident, **fields(body, keys, keys))

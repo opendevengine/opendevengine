@@ -6,9 +6,16 @@ const enc = encodeURIComponent;
 const pin = ({ id, revision, digest }) => ({ id, revision, digest });
 const shareKey = ({ version_id, host }) => JSON.stringify([version_id, host]);
 
-export function createAskSkillPicker(request) {
+export function createAskSkillPicker(request, { conversationId = null } = {}) {
+  const noun = conversationId ? "note" : "skill";
+  const plural = noun + "s";
+  const label = conversationId ? "Memory notes" : "Skills";
+  const pinKey = noun + "_pins";
+  const shareField = noun + "_shares";
+  const catalogScope = conversationId ? `&kind=note&conversation_id=${enc(conversationId)}` : "";
+  const previewScope = conversationId ? `&conversation_id=${enc(conversationId)}` : "";
   const root = el("section", undefined, "ask-skills");
-  root.setAttribute("aria-label", "Skills for this message");
+  root.setAttribute("aria-label", `${label} for this message`);
   const panel = el("div", undefined, "ask-skills-panel");
   panel.hidden = true;
   const selectedList = el("div");
@@ -26,14 +33,14 @@ export function createAskSkillPicker(request) {
   let loading = false;
   let previewSequence = 0;
 
-  const toggle = button(root, "Skills", async () => {
+  const toggle = button(root, label, async () => {
     panel.hidden = !panel.hidden;
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
     if (!panel.hidden) await loadCatalog();
   }, { variant: "ghost" });
   toggle.setAttribute("aria-expanded", "false");
   const count = el("span", "", "detail-muted");
-  const more = button(null, "Load more skills", () => loadCatalog(true));
+  const more = button(null, `Load more ${plural}`, () => loadCatalog(true));
   more.hidden = true;
   panel.append(catalog, more, preview, status);
   root.append(count, selectedList, destinations, panel);
@@ -51,7 +58,7 @@ export function createAskSkillPicker(request) {
   function renderDestinations() {
     const remotes = remoteDestinations();
     destinations.hidden = locked || !selected.size || remotes.size === 0;
-    destinations.replaceChildren(el("legend", "Share selected skills for this send"));
+    destinations.replaceChildren(el("legend", `Share selected ${plural} for this send`));
     for (const [key, { share, model }] of remotes) {
       const label = el("label");
       const checkbox = el("input");
@@ -72,12 +79,12 @@ export function createAskSkillPicker(request) {
     for (const item of selected.values()) {
       const row = el("details");
       row.append(el("summary", `${item.title} · revision ${item.revision}`), el("pre", item.text));
-      const remove = button(row, "Remove skill", () => {
+      const remove = button(row, `Remove ${noun}`, () => {
         selected.delete(item.id);
         approved.clear();
         renderSelected();
       });
-      remove.setAttribute("aria-label", `Remove skill ${item.title}`);
+      remove.setAttribute("aria-label", `Remove ${noun} ${item.title}`);
       remove.disabled = locked;
       selectedList.append(row);
     }
@@ -88,9 +95,9 @@ export function createAskSkillPicker(request) {
     if (loading) return;
     loading = true;
     more.disabled = true;
-    status.textContent = "Loading skills…";
+    status.textContent = `Loading ${plural}…`;
     try {
-      const page = await request(`${ITEMS}?limit=25${append ? `&cursor=${enc(cursor)}` : ""}`);
+      const page = await request(`${ITEMS}?limit=25${catalogScope}${append ? `&cursor=${enc(cursor)}` : ""}`);
       if (!append) {
         catalog.replaceChildren();
         preview.replaceChildren();
@@ -101,9 +108,10 @@ export function createAskSkillPicker(request) {
       }
       cursor = page.next_cursor;
       more.hidden = !cursor;
-      status.textContent = !append && !page.items.length ? "No saved skills. Create one in Settings → Customizations." : "";
+      status.textContent = !append && !page.items.length
+        ? conversationId ? "No current notes for this scope." : "No saved skills. Create one in Settings → Customizations." : "";
     } catch {
-      status.textContent = "Skills could not be loaded. Close and reopen Skills to try again.";
+      status.textContent = `${label} could not be loaded. Close and reopen to try again.`;
     } finally {
       loading = false;
       more.disabled = false;
@@ -115,14 +123,19 @@ export function createAskSkillPicker(request) {
     preview.replaceChildren();
     status.textContent = "Loading revision…";
     try {
-      const item = await request(`${ITEMS}/${enc(id)}?revision=${revision}`);
+      const item = await request(`${ITEMS}/${enc(id)}?revision=${revision}${previewScope}`);
       if (sequence !== previewSequence || locked) return;
       preview.append(el("strong", `${item.title} · revision ${item.revision}`), el("pre", item.text));
+      if (conversationId) {
+        const scope = item.scope_kind === "conversation" ? "This conversation" : item.scope_id;
+        const expiry = item.expires_at ? ` · Expires ${new Date(item.expires_at).toLocaleString()}` : "";
+        preview.append(el("p", `${scope} · Saved ${new Date(item.updated_at).toLocaleString()}${expiry}`, "detail-muted"));
+      }
       if (item.revision > 1) button(preview, "Previous revision", () => showPreview(id, item.revision - 1));
       const attach = button(preview, "Attach this revision", () => {
         if (locked) return;
         if (selected.size >= MAX_SKILLS && !selected.has(item.id)) {
-          status.textContent = "Choose up to four skills for a message.";
+          status.textContent = `Choose up to four ${plural} for a message.`;
           return;
         }
         selected.set(item.id, item);
@@ -137,7 +150,7 @@ export function createAskSkillPicker(request) {
       attach.focus();
       status.textContent = "";
     } catch {
-      if (sequence === previewSequence) status.textContent = "This skill revision is unavailable.";
+      if (sequence === previewSequence) status.textContent = `This ${noun} revision is unavailable.`;
     }
   }
 
@@ -158,17 +171,17 @@ export function createAskSkillPicker(request) {
       renderSelected();
     },
     async restore(selection) {
-      if (!Array.isArray(selection?.skill_pins)) return;
-      if (Array.isArray(selection.skill_shares)) {
-        for (const share of selection.skill_shares) if (share?.version_id && share.host) approved.add(shareKey(share));
+      if (!Array.isArray(selection?.[pinKey])) return;
+      if (Array.isArray(selection[shareField])) {
+        for (const share of selection[shareField]) if (share?.version_id && share.host) approved.add(shareKey(share));
       }
-      for (const ref of selection.skill_pins) {
+      for (const ref of selection[pinKey]) {
         if (ref?.id && ref.revision && ref.digest) selected.set(ref.id, { ...ref, title: ref.id, text: "" });
       }
       renderSelected();
       await Promise.all(Array.from(selected.values(), async (ref) => {
         try {
-          const item = await request(`${ITEMS}/${enc(ref.id)}?revision=${ref.revision}`);
+          const item = await request(`${ITEMS}/${enc(ref.id)}?revision=${ref.revision}${previewScope}`);
           if (item.digest === ref.digest && selected.get(ref.id) === ref) selected.set(ref.id, item);
         } catch { /* Preserve the saved pin so the server can report a stale selection. */ }
       }));
@@ -177,8 +190,8 @@ export function createAskSkillPicker(request) {
     selection() {
       if (!selected.size) return {};
       return {
-        skill_pins: Array.from(selected.values(), pin),
-        skill_shares: Array.from(remoteDestinations()).filter(([key]) => approved.has(key)).map(([, { share }]) => share),
+        [pinKey]: Array.from(selected.values(), pin),
+        [shareField]: Array.from(remoteDestinations()).filter(([key]) => approved.has(key)).map(([, { share }]) => share),
       };
     },
   };

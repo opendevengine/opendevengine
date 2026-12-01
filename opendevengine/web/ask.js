@@ -7,6 +7,7 @@ import { relativeTime } from "./ui.js";
 import { openSource } from "./code-viewer.js";
 import { renderSetup } from "./setup.js";
 import { createAskSkillPicker } from "./ask-skills.js";
+import { openMemoryNoteEditor } from "./settings-customizations.js";
 // Persistent Ask consumes the frozen AskAPI; source and model output are always text.
 const el = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; return n; };
 const enc = encodeURIComponent;
@@ -49,8 +50,8 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
   const persistAttempt = () => { try { if(sendAttempt) window.sessionStorage?.setItem('ask-pending-send',JSON.stringify(sendAttempt)); else window.sessionStorage?.removeItem('ask-pending-send'); } catch {} }; const launchKeys = new Map(); const promptDrafts=new Map(); const scopeDrafts=new Map();
   const say = error => { status.textContent = error instanceof Error ? error.message : error; };
   async function regenerateSavedPlan(version, conversationId) {
-    if (version.generation?.skill_pins?.length) {
-      throw new Error('Open Ask and attach the skills you want to use before generating a new plan.');
+    if (version.generation?.skill_pins?.length || version.generation?.note_pins?.length) {
+      throw new Error('Open Ask and attach the skills or memory notes you want to use before generating a new plan.');
     }
     const c = version.content;
     const conversation = conversationId ? {id: conversationId} : await request('/api/conversations', 'POST', {repository_ids: c.repositories.map(r => r.repository_id)});
@@ -200,6 +201,22 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     body.append(info);
     const modelRoles = request('/api/settings/model-roles');
     const skillPicker = createAskSkillPicker(request);
+    const notePicker = createAskSkillPicker(request, {conversationId:id});
+    const selectionKeys = ['skill_pins','skill_shares','note_pins','note_shares'];
+    const selectedContext = () => ({...skillPicker.selection(), ...notePicker.selection()});
+    const restoreContext = selection => {
+      skillPicker.restore(selection);
+      notePicker.restore(selection);
+    };
+    const saveNote = button(notePicker.root, 'Save note', async trigger => {
+      if (token !== epoch) return;
+      const scopes = [{label:'This conversation', scope_kind:'conversation', scope_id:id, scope_revision:c.scope_revision}];
+      for (const repository of c.repository_ids || []) {
+        if (contexts.get(repository)?.eligible !== true) continue;
+        scopes.push({label:knownNames.get(repository) || repository, scope_kind:'repository', scope_id:repository});
+      }
+      if (await openMemoryNoteEditor(request, scopes, trigger) && token === epoch) say('Note saved.');
+    });
     modelRoles.then(settings => { if (token !== epoch) return; const r = settings.roles?.ask || {};
       info.append(el('p', `Answering model: ${r.model || 'unknown'} · ${destinationText(r.destination)} · local-only ${settings.settings?.local_only === true ? 'on' : settings.settings?.local_only === false ? 'off' : 'unknown'}`));
       if (r.model) header({title: c.title || 'Untitled conversation', pills: [...chips.map(chip => ({text: chip.name})), {text: `${r.model} · ${r.destination?.kind || 'unknown'}`, tone: 'ok'}]}); }, () => {});
@@ -406,9 +423,12 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     async function scopeTo(ids) {
       if (inlineEditing) throw new Error('Save or discard plan edits before changing repositories.');
       const {updated, base} = await updateScope(c, ids); if (token !== epoch) return;
+      await reflectScope(updated, base);
+    }
+    async function reflectScope(updated, base) {
       const before = new Map((await repoNames(base, token)).map(chip => [chip.id, chip.name])); if (token !== epoch) return;
+      const after = await repoNames(updated.repository_ids, token); if (token !== epoch || updated.scope_revision < c.scope_revision) return;
       Object.assign(c, {scope_revision: updated.scope_revision, repository_ids: updated.repository_ids});
-      const after = await repoNames(c.repository_ids, token); if (token !== epoch) return;
       const added = after.filter(chip => !before.has(chip.id)), removed = [...before].filter(([key]) => !c.repository_ids.includes(key));
       for (const chip of added) events.push({kind: 'added', name: chip.name, at: Date.now()});
       for (const [, name] of removed) events.push({kind: 'removed', name, at: Date.now()});
@@ -419,7 +439,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       rememberRepositories(c.repository_ids);
       draw();
     }
-    async function send(content, intent, refinementTarget = null, selection = skillPicker.selection()) {
+    async function send(content, intent, refinementTarget = null, selection = selectedContext()) {
       if (inlineEditing && !(intent==='refine' && refinementTarget)) throw new Error('Save or discard plan edits before sending.');
       // A skipped send must throw: the composer treats a normal return as sent and clears the text.
       if(pending || retrying)throw new Error('Still submitting the previous request.');
@@ -431,9 +451,9 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         refinementTarget=sendAttempt.refinement_target ?? null;
       }
       if (sendAttempt?.conversation === id) {
-        selection = sendAttempt.skill_pins ? {skill_pins: sendAttempt.skill_pins, skill_shares: sendAttempt.skill_shares} : {};
+        selection = Object.fromEntries(selectionKeys.filter(key => key in sendAttempt).map(key => [key, sendAttempt[key]]));
       }
-      if (!refinementTarget && !(c.repository_ids || []).length) {
+      if (!refinementTarget && !selection.note_pins?.length && !(c.repository_ids || []).length) {
         const r = await request('/api/route', 'POST', {prompt: content, conversation_id: id, pinned_repository_ids: []}); if (token !== epoch) return;
         const status = r.status ?? r.state;
         routing = {state: status, candidates: (r.candidates || []).filter(x => status !== 'resolved' || (r.selected_repository_ids || []).includes(x.repository_id))};
@@ -461,7 +481,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
         if (intent === 'refine_followup' && error.code === 'plan_version_changed') {
           throw new Error('The saved prompt changed. Reload the conversation and review the latest version before refining.');
         }
-        if (error.code?.startsWith('skill_')) throw Object.assign(new Error(errorWords(error.code)), {code: error.code});
+        if (/^(skill|note)_/.test(error.code || '')) throw Object.assign(new Error(errorWords(error.code)), {code: error.code});
         throw error;
       } finally {pending=false;}
       sendAttempt=null;persistAttempt();renderPending();
@@ -496,12 +516,14 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       pendingQuestion = {text: waiting.prompt, intent};
       if (!composer.value.trim()) composer.setValue(waiting.prompt);
       try {
-        skillPicker.restore(JSON.parse(window.sessionStorage?.getItem(`ask-route-skills:${id}`) || '{}'));
+        restoreContext(JSON.parse(window.sessionStorage?.getItem(`ask-route-skills:${id}`) || '{}'));
       } catch {}
     }
     let roleSettings;
     composerGate = () => {
       skillPicker.setLocked(sendAttempt?.conversation === id);
+      notePicker.setLocked(sendAttempt?.conversation === id);
+      saveNote.disabled = sendAttempt?.conversation === id;
       if (token === epoch && roleSettings) {
         gateModels(composer, roleSettings,
           sendAttempt?.conversation === id ? sendAttempt.intent : refinementTarget ? 'refine_followup' : 'auto');
@@ -511,15 +533,18 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       roleSettings = settings;
       if (token === epoch) {
         skillPicker.setRoles(settings);
+        notePicker.setRoles(settings);
         composerGate?.();
       }
     }, () => {});
     if (sendAttempt?.conversation === id) {
       skillPicker.setLocked(true);
-      skillPicker.restore(sendAttempt);
+      notePicker.setLocked(true);
+      saveNote.disabled = true;
+      restoreContext(sendAttempt);
     }
     if (composer.value.trim()) draft = true;
-    body.append(skillPicker.root, composer.root, inlineHost);
+    body.append(skillPicker.root, notePicker.root, composer.root, inlineHost);
     composerHandle = composer;
     draw();
     enrichPlans(c, token).then(list => { if (token !== epoch) return; plans = list; draw(); });
@@ -529,7 +554,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     if (autosend?.conversation === id) {
       try { window.sessionStorage?.removeItem('ask-autosend'); } catch {}
       const selection = autosend.selection ?? {};
-      if (selection.skill_pins) skillPicker.restore(selection);
+      restoreContext(selection);
       send(autosend.text, autosend.intent, null, selection).catch(error => {
         composer.setValue(autosend.text);
         if (error.silent) composer.announce(error.message); else say(error);
@@ -544,10 +569,12 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           const focused=document.activeElement;
           const editing=['INPUT','TEXTAREA','SELECT'].includes(focused?.tagName) || focused?.isContentEditable;
           const within=inside(body,focused);
-          if(!draft && !editing && !skillPicker.selection().skill_pins){await load();if(within && token+1===epoch){const heading=body.querySelector('h3');if(heading){heading.setAttribute('tabindex','-1');heading.focus();}}}
+          if(!draft && !editing && !Object.keys(selectedContext()).length){await load();if(within && token+1===epoch){const heading=body.querySelector('h3');if(heading){heading.setAttribute('tabindex','-1');heading.focus();}}}
           else {
-            // Keep the message box (and anything typed) in place; only refresh the thread.
+            // Keep anything typed in the message box while refreshing saved scope and messages.
             const fresh=await request(`/api/conversations/${enc(id)}`);if(token!==epoch)return;
+            if(fresh.scope_revision>c.scope_revision)await reflectScope(fresh,c.repository_ids);
+            if(token!==epoch)return;
             Object.assign(c,{messages:fresh.messages,runs:fresh.runs,plans:fresh.plans,messages_next_cursor:fresh.messages_next_cursor});
             composer.setBusy(activeRuns().length>0);draw();
             enrichPlans(c,token).then(list=>{if(token!==epoch)return;plans=list;draw();});

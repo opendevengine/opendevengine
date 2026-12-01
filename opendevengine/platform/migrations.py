@@ -69,6 +69,18 @@ MIGRATIONS += (Migration(17, "customization_library", (
         PRIMARY KEY (item_id, revision)
     )""",
 )),)
+MIGRATIONS += (Migration(18, "scoped_memory_notes", (
+    """CREATE TABLE customization_note_scopes (
+        item_id TEXT PRIMARY KEY REFERENCES customization_items(id) ON DELETE CASCADE,
+        scope_kind TEXT NOT NULL CHECK (scope_kind IN ('conversation', 'repository')),
+        scope_id TEXT NOT NULL,
+        scope_revision INTEGER,
+        CHECK ((scope_kind = 'conversation' AND scope_revision IS NOT NULL AND scope_revision > 0)
+               OR (scope_kind = 'repository' AND scope_revision IS NULL))
+    )""",
+    "CREATE INDEX customization_note_scope ON customization_note_scopes (scope_kind, scope_id, scope_revision)",
+    "ALTER TABLE customization_revisions ADD COLUMN expires_at INTEGER CHECK (expires_at > 0)",
+)),)
 LATEST_VERSION = MIGRATIONS[-1].version
 
 

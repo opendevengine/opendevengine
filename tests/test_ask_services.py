@@ -8,7 +8,8 @@ import threading
 import unittest
 from unittest.mock import patch
 from opendevengine.ask import RoutingService, PlanService, ConversationService
-from opendevengine.ask.skills import SkillSelectionRequired, SkillUnavailable
+from opendevengine.ask.skills import (NoteExpired, NoteScopeChanged, NoteSelectionRequired, NoteUnavailable,
+                                     SkillSelectionRequired, SkillUnavailable)
 from opendevengine.customizations import SkillLibrary
 from opendevengine.platform.db import Store
 from opendevengine.platform.jobs import JobQueue
@@ -71,6 +72,147 @@ class AskTests(unittest.TestCase):
     def _prompt_payloads(self):
         return [json.loads(json.loads(request.body)['messages'][1]['content'])
                 for request in self.transport.requests]
+
+    def _note(self, *, library=None, scope_kind='conversation', scope_id=None, expiry=None,
+              text='Use distinct synthetic workflow guidance.'):
+        library = library or SkillLibrary(self.store, index=self.index)
+        item = library.create(kind='note', title='Workflow', text=text, scope_kind=scope_kind,
+            scope_id=scope_id or (self.conv if scope_kind=='conversation' else self.repo),
+            scope_revision=1 if scope_kind=='conversation' else None, expires_at=expiry)
+        return {key:item[key] for key in ('id','revision','digest')}
+
+    def test_notes_require_exact_scope_and_current_repository_access(self):
+        library = SkillLibrary(self.store, index=self.index)
+        conversation_note = self._note(library=library)
+        repo_note = self._note(library=library, scope_kind='repository')
+        other_root = self.root/'other'
+        other_root.mkdir()
+        other_repo = self.index.register_local('other', other_root)['repository_id']
+        other = self.service.create(repository_ids=[other_repo])['id']
+        for pin in (conversation_note, repo_note):
+            with self.assertRaises(NoteScopeChanged):
+                self.service.send(other, 'Explain', 'wrong-scope', note_pins=[pin])
+        self.assertEqual(library.list(kind='note', conversation_id=other)['items'], [])
+        self.assertEqual({item['id'] for item in library.list(kind='note', conversation_id=self.conv)['items']},
+                         {conversation_note['id'],repo_note['id']})
+        self.service.update_scope(self.conv, [self.repo, other_repo], 1)
+        with self.assertRaises(NoteScopeChanged):
+            self.service.send(self.conv, 'Explain', 'stale-conversation', note_pins=[conversation_note])
+        self.index.set_local_selection(self.repo, False)
+        with self.assertRaises(NoteScopeChanged):
+            self.service.send(self.conv, 'Explain', 'ineligible-repo', note_pins=[repo_note])
+        self.assertEqual(self.transport.calls, 0)
+
+    def test_note_expiry_and_delete_both_block_retries_and_new_sends(self):
+        from opendevengine.platform.clock import now_ms
+        now = now_ms()
+        library = SkillLibrary(self.store, index=self.index, clock=lambda:now)
+        pin = self._note(library=library, expiry=now+5000)
+        pending = self.service.send(self.conv, 'Explain mail', 'expiring-note', note_pins=[pin])
+        with patch.object(self.service, 'clock', return_value=now+5000):
+            self.work()
+            self.assertEqual(self.service.get_run(pending['id'])['error_code'], 'note_expired')
+            with self.assertRaises(NoteExpired):
+                self.service.send(self.conv, 'Explain mail', 'expired-note', note_pins=[pin])
+            with self.assertRaises(NoteExpired):
+                self.service.retry(pending['id'])
+        clone = library.revise(pin['id'], expected_revision=1, title='New title', text='Revised', expires_at=None)
+        self.assertIsNone(clone['expires_at'])
+        library.delete(pin['id'], expected_revision=2)
+        with self.assertRaises(NoteUnavailable):
+            self.service.retry(pending['id'])
+        with self.store.read() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM customization_revisions WHERE item_id=?',(pin['id'],)).fetchone()[0],0)
+        self.assertEqual(self.transport.calls,0)
+
+    def test_note_conditioned_replies_require_reselection_and_stay_out_of_exports(self):
+        pin = self._note()
+        self.transport.output = {'answer':'Unknown. Workflow marker shown.', 'citation_ids':[]}
+        first = self.service.send(self.conv, 'Explain mail', 'note-first', note_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(first['id'])['state'],'completed')
+        self.assertEqual(self._prompt_payloads()[-1]['selected_notes'][0]['id'], pin['id'])
+        self.assertNotIn('Workflow marker',self.service.export(self.conv)['markdown'])
+
+        def classify():
+            self.transport.output = ({'intent':'answer'} if self.transport.calls == 2 else
+                                     {'answer':'Unknown.', 'citation_ids':[]})
+        self.transport.callback = classify
+        follow = self.service.send(self.conv, 'Explain it again', 'note-auto', intent='auto',note_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(follow['id'])['state'],'completed')
+        classifier, answer = self._prompt_payloads()[-2:]
+        self.assertNotIn('selected_notes',classifier)
+        self.assertNotIn('Workflow marker',json.dumps(classifier))
+        self.assertIn('Workflow marker',json.dumps(answer['prior_conversation']))
+        self.transport.callback = None
+        self.service.send(self.conv,'Explain it again','note-empty',note_pins=[])
+        self.work()
+        self.assertNotIn('selected_notes',self._prompt_payloads()[-1])
+        self.assertNotIn('Workflow marker',json.dumps(self._prompt_payloads()[-1]))
+
+    def test_remote_note_requires_explicit_destination_and_source_opt_in(self):
+        pin = self._note()
+        self.providers.update_settings(local_only=False)
+        self.transport.output = {'answer':'Unknown.', 'citation_ids':[]}
+        for allowed in (False,True):
+            profile = self.providers.create_profile({'name':f'Remote note {allowed}','adapter':'openai_compatible',
+                'endpoint':'https://notes.example.invalid/v1','model':'fake',
+                'config':{'capabilities':['chat'],'allow_external_source':allowed}})
+            self.providers.assign_role('ask',profile['id'])
+            share = {'version_id':profile['active_version_id'],'host':'notes.example.invalid'}
+            for index,(approval,code) in enumerate([
+                ([], 'note_share_required'),
+                ([{**share,'host':'other.example.invalid'}], 'note_share_required'),
+                ([share], None if allowed else 'source_sharing_not_allowed'),
+            ]):
+                before = self.transport.calls
+                run = self.service.send(self.conv,'Explain mail',f'note-remote-{allowed}-{index}',
+                    note_pins=[pin],note_shares=approval)
+                self.work()
+                self.assertEqual(self.service.get_run(run['id'])['error_code'],code)
+                self.assertEqual(self.transport.calls,before+(code is None))
+
+    def test_note_plans_keep_ask_only_provenance_through_edits_and_refinement(self):
+        pin = self._note()
+        self.transport.output = {**self.content, 'goal':'Memory-derived planning detail'}
+        run = self.service.send(self.conv,'Plan confirmation retries','note-plan',intent='plan',note_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(run['id'])['state'],'completed')
+        plan = self.plans.list_plans(self.conv)['items'][0]
+        v = plan['version']
+        self.assertIn('note_plan_ask_only',v['readiness']['blocking_reasons'])
+        self.assertNotIn('Memory-derived',self.plans.export(plan['id'])['markdown'])
+        manual = self.plans.save_version(plan['id'],v['content'],v['id'])['version']
+        self.assertEqual(manual['generation']['note_pins'],[pin])
+        target = {'plan_id':plan['id'],'version_id':manual['id']}
+        with self.assertRaises(NoteSelectionRequired):
+            self.service.send(self.conv,'Refine retries','note-refine-denied',intent='refine_followup',refinement_target=target)
+        self.transport.output = self._refinement_response()
+        run = self.service.send(self.conv,'Refine retries','note-refine',intent='refine_followup',refinement_target=target,
+                                note_pins=[pin])
+        self.work()
+        self.assertEqual(self.service.get_run(run['id'])['state'],'completed')
+        self.assertEqual(self._prompt_payloads()[-1]['selected_notes'][0]['id'],pin['id'])
+        self.assertIn('note_plan_ask_only',self.plans.get(plan['id'])['version']['readiness']['blocking_reasons'])
+
+    def test_model_output_cannot_create_notes_and_explicit_purges_remove_scoped_items(self):
+        library = SkillLibrary(self.store,index=self.index)
+        self.transport.output = {'answer':'Unknown.', 'citation_ids':[],
+            'save_note':{'title':'Automatic','text':'Should never be stored'}}
+        unauthorized = self.service.send(self.conv,'Explain mail','automatic-note')
+        self.work()
+        self.assertEqual(self.service.get_run(unauthorized['id'])['error_code'],'invalid_output')
+        self.assertEqual(library.list(kind='note')['items'],[])
+        conversation_note = self._note()
+        repository_note = self._note(scope_kind='repository')
+        self.service.delete(self.conv)
+        self.assertEqual([item['id'] for item in library.list(kind='note')['items']],[repository_note['id']])
+        self.service.purge_repository(self.repo)
+        self.assertEqual(library.list(kind='note')['items'],[])
+        with self.store.read() as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM customization_revisions WHERE item_id IN (?,?)',
+                                         (conversation_note['id'],repository_note['id'])).fetchone())
 
     def test_skills_are_attributed_in_answer_and_excluded_from_classifier(self):
         marker = 'Use a distinctive explanation.'

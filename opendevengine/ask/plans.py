@@ -153,9 +153,10 @@ class PlanService:
         if parent is not None:
             parent_row=one(db,'plan_versions',parent)
             number=parent_row['version']+1
-            inherited=json.loads(parent_row['generation_json']).get('skill_pins')
-            if inherited:
-                generation.setdefault('skill_pins',inherited)
+            inherited=json.loads(parent_row['generation_json'])
+            for key in ('skill_pins','note_pins'):
+                if inherited.get(key):
+                    generation.setdefault(key,inherited[key])
         ident=new_id('pv'); now=self.clock(); canonical=encode(content)
         db.execute('INSERT INTO plan_versions (id,plan_id,version,parent_version_id,scope_revision,content_json,content_hash,source,profile_version_id,generation_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',(ident,plan_id,number,parent,scope_revision,canonical,hashlib.sha256(canonical.encode()).hexdigest(),source,profile,encode(generation or {}),now))
         db.execute('UPDATE plans SET latest_version_id=?,title=?,updated_at=? WHERE id=?',(ident,content['goal'][:200],now,plan_id))
@@ -184,6 +185,8 @@ class PlanService:
         c=version['content']; reasons=[]; warnings=[]; freshness={}; execution=None
         if c is None:
             return dict(state='draft',blocking_reasons=['deleted'],warnings=[],source_freshness={})
+        if version['generation'].get('note_pins'):
+            reasons.append('note_plan_ask_only')
         pins=version['generation'].get('skill_pins',[])
         if pins and self.execution_preflight is None:
             reasons.append('skill_plan_ask_only')
@@ -271,7 +274,9 @@ class PlanService:
     def export(self,plan_id,version_id=None):
         version=self.get(plan_id,version_id)['version']; c=version['content']
         markdown='[Deleted or unavailable plan]'
-        if c is not None:
+        if version['generation'].get('note_pins'):
+            markdown='[Memory-informed plan omitted]'
+        elif c is not None:
             from urllib.parse import urlencode
             markdown='# '+export_text(c['goal'])+'\n\nVersion: '+version['id']+'\nHash: '+version['content_hash']+'\n\n'
             markdown+='## User request\n\n'+export_text(c['user_request'])+'\n\n## Repository scope\n\n'

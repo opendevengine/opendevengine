@@ -15,6 +15,7 @@ const READINESS = {
   snapshot_unavailable: () => "The indexed snapshot for this plan is no longer available.",
   execution_preflight_failed: () => "The execution check failed. Test the execution profile in Settings.",
   skill_plan_ask_only: () => "This skill-informed plan needs a session preflight before launch.",
+  note_plan_ask_only: () => "This plan uses scoped memory and can be reviewed in Ask.",
   skill_unavailable: () => "A skill revision on this plan is unavailable or has changed. Make a new plan with available skills.",
   skill_context_limit: () => "The pinned skill revisions exceed the execution profile’s read-only context limits.",
   skill_manual_publication_required: () => "Use Manual draft PR to review changes from a session that uses skills.",
