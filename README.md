@@ -13,7 +13,7 @@ keeps your source on your machine unless you explicitly opt a model in.
 > **Status: early release (0.1).** The connect → ask → plan → session → draft PR flow
 > works end to end with GitHub, Ollama or OpenAI-compatible models, Docker and the
 > Claude Code CLI. Reusable skills work in Ask and implementation sessions. Scoped memory
-> notes work in Ask. Approved plugins are planned.
+> notes work in Ask and implementation sessions. Approved plugins are planned.
 > See [CHANGELOG.md](CHANGELOG.md) and the [roadmap](#roadmap).
 
 ## What it does
@@ -121,8 +121,10 @@ In a saved Ask conversation, choose **Save note** to write a note for that conve
 or for one attached repository. You can set an expiry. Open **Memory notes** to preview
 and attach a revision to a Send. Remote sharing requires approval for that destination
 and the existing source-sharing opt-in. Manage or delete revisions in
-**Settings → Customizations → Memory notes**. Plans that use notes stay in Ask for drafting
-and refinement. Default exports omit memory-informed replies and plans. [Memory notes guide](site/docs/skills.html#memory-notes)
+**Settings → Customizations → Memory notes**. Review pinned notes before starting or retrying
+a session. Note sharing requires separate approval for the coding profile version, destination,
+and exact pins. The agent reads approved notes from read-only `/context`. Publication uses
+**Manual draft PR**. Default exports omit memory-informed replies and plans. [Memory notes guide](site/docs/skills.html#memory-notes)
 
 ## Implementation sessions and draft pull requests
 

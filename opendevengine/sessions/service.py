@@ -19,7 +19,9 @@ from opendevengine.indexing.safety import excluded
 from opendevengine.platform.clock import now_ms, new_id
 from opendevengine.platform.errors import PlatformError
 from .errors import SessionError
-from .prompt import INSTRUCTIONS_VERSION, SKILL_INSTRUCTIONS_VERSION, VERSION_1, alias_for, build_prompt, context_aliases
+from .notes import NOTE_DIRECTORY, NOTE_REVOCATIONS, note_files, read_pinned_notes
+from .prompt import (INSTRUCTIONS_VERSION, NOTE_INSTRUCTIONS_VERSION, SKILL_INSTRUCTIONS_VERSION, VERSION_1,
+                     alias_for, build_prompt, context_aliases)
 from .redaction import event_payload, redact_text
 from .skills import (SKILL_DIRECTORY, check_skill_context, expected_skill_share, read_pinned_skills,
                      require_skill_share, skill_files, validate_skill_share)
@@ -40,12 +42,12 @@ AGENT_LIMITS = {'wall_seconds': (1, 3600, 600), 'max_turns': (1, 40, 12),
                 'max_budget_usd': (0, 10, 1.0), 'max_output_bytes': (1024, 1024 * 1024, 524288)}
 SERVICE_LIMITS = {'artifact_bytes': 32 * 1024 * 1024, 'max_events': 5000, 'question_wait_seconds': 900,
                   'validation_timeout_seconds': 300, 'max_validations': 20}
-REVOKED_REASONS = ('access_revoked', 'repository_purged', 'policy_changed', 'skill_unavailable')
+REVOKED_REASONS = ('access_revoked', 'repository_purged', 'policy_changed', 'skill_unavailable', *NOTE_REVOCATIONS)
 # Reasons rooted in the pinned profile version; a retry rechecks them on that version.
 PROFILE_REASONS = frozenset({'execution_test_required', 'execution_test_failed', 'execution_test_interrupted',
                              'execution_test_pending', 'execution_image_unpinned', 'execution_profile_unavailable',
                              'invalid_profile_limits', 'execution_adapter_unsupported', 'not_found',
-                             'skill_context_limit'})
+                             'skill_context_limit', 'note_context_limit'})
 SOURCE_EVENT_TYPES = ('agent.summary', 'tool.started', 'tool.finished', 'tool.denied', 'checkpoint',
                       'question.asked', 'validation.started', 'validation.finished', 'error')
 MATERIAL_RE = re.compile(r'(?i)\b(?:force[- ]?push|push (?:to|the)|git push|merge (?:it|this|the|into)|deploy|'
@@ -290,12 +292,14 @@ class SessionService:
             row = self._row(db, session_id)
             if _loads(row['outcome_json'], {}).get('purged_at') is not None:
                 return {'available': False, 'reason': 'purged'}
-            try:
-                read_pinned_skills(db, _loads(row['instructions_json'], {}).get('skills', []))
-            except SessionError as exc:
-                return {'available': False, 'reason': exc.code}
             rows = [dict(r) for r in db.execute('SELECT repository_id,role,source_manifest_json FROM session_repositories '
                                                 'WHERE session_id=?', (session_id,))]
+            instructions = _loads(row['instructions_json'], {})
+            try:
+                read_pinned_skills(db, instructions.get('skills', []))
+                self.read_notes(db, instructions.get('notes', []), row['plan_version_id'], rows)
+            except SessionError as exc:
+                return {'available': False, 'reason': exc.code}
         if not rows:
             return {'available': False, 'reason': 'repository_unavailable'}
         for row in rows:
@@ -303,6 +307,10 @@ class SessionService:
             if reason:
                 return {'available': False, 'reason': reason}
         return {'available': True, 'reason': None}
+
+    def read_notes(self, db, pins, plan_version_id, repositories):
+        return read_pinned_notes(db, pins, plan_version_id, (r['repository_id'] for r in repositories),
+                                 self.index, self.clock())
 
     # ------------------------------------------------------------- preflight
     def version_api_key(self, version_id):
@@ -357,7 +365,7 @@ class SessionService:
                     'agent_model': config.get('agent_model'), 'checked_at': check.get('checked_at')}
         return snapshot, limits, reasons
 
-    def _preflight(self, content, *, skill_pins=()):
+    def _preflight(self, content, *, skill_pins=(), note_pins=(), plan_version_id=None):
         reasons, warnings, private = [], [], {}
         execution = None
         if not isinstance(content, dict):
@@ -410,24 +418,38 @@ class SessionService:
         runtime = self.runtime.status()
         if runtime['status'] == 'runtime_in_use':
             reasons.append('runtime_in_use')
-        skill_preview = []
+        skill_preview, note_preview, skill_context = [], [], {}
         if skill_pins:
             try:
                 with self.store.read() as db:
                     skills = read_pinned_skills(db, skill_pins)
                 skill_preview = [dict(pin, title=skill['title']) for pin, skill in zip(skill_pins, skills)]
+                skill_context = skill_files(skills)
                 if limits is not None:
-                    check_skill_context(skill_files(skills), limits['runner'])
+                    check_skill_context(skill_context, limits['runner'])
                 if any(alias == SKILL_DIRECTORY for alias, _, _ in context_aliases(content)):
                     raise SessionError('skill_context_conflict')
             except SessionError as exc:
                 reasons.append(exc.code)
             if (content.get('publication') or {}).get('policy') == 'on_success_draft':
                 reasons.append('skill_manual_publication_required')
-        if repo is not None and len(writes) == 1 and (not skill_pins or skill_preview):
+        if note_pins:
+            try:
+                with self.store.read() as db:
+                    notes = self.read_notes(db, note_pins, plan_version_id, repos)
+                note_preview = [dict(pin, title=note['title']) for pin, note in zip(note_pins, notes)]
+                if limits is not None:
+                    check_skill_context({**skill_context, **note_files(notes)}, limits['runner'], kind='note')
+                if any(alias == NOTE_DIRECTORY for alias, _, _ in context_aliases(content)):
+                    raise SessionError('note_context_conflict')
+            except SessionError as exc:
+                reasons.append(exc.code)
+            if (content.get('publication') or {}).get('policy') == 'on_success_draft':
+                reasons.append('note_manual_publication_required')
+        if repo is not None and len(writes) == 1 and (not skill_pins or skill_preview) and (not note_pins or note_preview):
             _, error = build_prompt(content, plan_version_id='pending', content_hash='0' * 64,
                                     repository_name=repo['full_name'], base_sha=writes[0].get('revision', ''),
-                                    contexts=context_aliases(content), skills=skill_pins)
+                                    contexts=context_aliases(content), skills=skill_pins, notes=note_pins)
             if error:
                 reasons.append(error)
         if snapshot is not None:
@@ -437,13 +459,16 @@ class SessionService:
                          'destination': _destination(snapshot['auth_mode'])}
             if skill_preview:
                 execution.update(skills=skill_preview, skill_share=expected_skill_share(skill_pins, snapshot))
+            if note_preview:
+                execution.update(notes=note_preview, note_share=expected_skill_share(note_pins, snapshot))
         private.update(snapshot=snapshot, limits=limits)
         return {'blocking_reasons': sorted(set(reasons)), 'warnings': sorted(set(warnings)), 'execution': execution}, private
 
-    def preflight(self, plan_content, *, skill_pins=()):
+    def preflight(self, plan_content, *, skill_pins=(), note_pins=(), plan_version_id=None):
         """Read-only, bounded and cached briefly. Never probes Docker or models."""
-        if skill_pins:
-            return self._preflight(plan_content, skill_pins=skill_pins)[0]
+        if skill_pins or note_pins:
+            return self._preflight(plan_content, skill_pins=skill_pins, note_pins=note_pins,
+                                   plan_version_id=plan_version_id)[0]
         key = sha256(canonical(plan_content).encode()) if isinstance(plan_content, dict) else None
         now = time.monotonic()
         cached = self._preflight_cache.get(key) if key else None
@@ -461,7 +486,8 @@ class SessionService:
         row = db.execute('SELECT id,state,launch_hash FROM sessions WHERE idempotency_key=?', (key,)).fetchone()
         return dict(row) if row else None
 
-    def launch(self, plan_version_id, content_hash, idempotency_key, acknowledged_base=None, skill_share=None):
+    def launch(self, plan_version_id, content_hash, idempotency_key, acknowledged_base=None, skill_share=None,
+               note_share=None):
         _ident(plan_version_id, 'plan_version_id')
         _ident(content_hash, 'content_hash')
         if not isinstance(idempotency_key, str) or not _KEY_RE.match(idempotency_key):
@@ -470,9 +496,12 @@ class SessionService:
         if not isinstance(acknowledged_base, dict) or any(not isinstance(k, str) or not isinstance(v, str) or not _SHA_RE.fullmatch(v) for k, v in acknowledged_base.items()):
             raise SessionError('validation', details=['acknowledged_base'])
         validate_skill_share(skill_share)
+        validate_skill_share(note_share, kind='note')
         launch_data = {'kind': 'launch', 'plan_version_id': plan_version_id, 'content_hash': content_hash}
         if skill_share is not None:
             launch_data['skill_share'] = skill_share
+        if note_share is not None:
+            launch_data['note_share'] = note_share
         launch_hash = sha256(canonical(launch_data).encode())
         with self.store.read() as db:
             saved = db.execute('SELECT * FROM launch_base_observations WHERE idempotency_key=?', (idempotency_key,)).fetchone()
@@ -489,9 +518,9 @@ class SessionService:
         if existing and _loads(existing['instructions_json'], {}).get('acknowledged_base', {}) != acknowledged_base:
             raise SessionError('idempotency_conflict')
         return self._create(plan_version_id, content_hash, idempotency_key, launch_hash, None,
-                            acknowledged_base, skill_share)
+                            acknowledged_base, skill_share, note_share)
 
-    def retry(self, session_id, idempotency_key, acknowledged_base=None, skill_share=None):
+    def retry(self, session_id, idempotency_key, acknowledged_base=None, skill_share=None, note_share=None):
         self._require_retained(session_id)
         _ident(session_id, 'session_id')
         if not isinstance(idempotency_key, str) or not _KEY_RE.match(idempotency_key):
@@ -501,10 +530,13 @@ class SessionService:
             existing = db.execute('SELECT * FROM sessions WHERE idempotency_key=?', (idempotency_key,)).fetchone()
             successor = db.execute('SELECT idempotency_key FROM sessions WHERE predecessor_id=?', (session_id,)).fetchone()
         validate_skill_share(skill_share)
+        validate_skill_share(note_share, kind='note')
         launch_data = {'kind': 'retry', 'predecessor_id': session_id, 'plan_version_id': pred['plan_version_id'],
                        'content_hash': pred['content_hash']}
         if skill_share is not None:
             launch_data['skill_share'] = skill_share
+        if note_share is not None:
+            launch_data['note_share'] = note_share
         launch_hash = sha256(canonical(launch_data).encode())
         if acknowledged_base is None:
             acknowledged_base = _loads(pred['instructions_json'], {}).get('acknowledged_base', {})
@@ -529,7 +561,7 @@ class SessionService:
         if pred['state'] not in TERMINAL:
             raise SessionError('session_active')
         return self._create(pred['plan_version_id'], pred['content_hash'], idempotency_key, launch_hash, pred,
-                            acknowledged_base, skill_share)
+                            acknowledged_base, skill_share, note_share)
 
     def _launch_observation(self, key, launch_hash, write, repo):
         # Persist the first decision before refusing creation. Replays never contact
@@ -566,7 +598,8 @@ class SessionService:
             raise SessionError('idempotency_conflict')
         return json.loads(saved['observation_json'])
 
-    def _create(self, plan_version_id, content_hash, key, launch_hash, predecessor, acknowledged_base, skill_share):
+    def _create(self, plan_version_id, content_hash, key, launch_hash, predecessor, acknowledged_base, skill_share,
+                note_share):
         with self.store.read() as db:
             existing = self._by_key(db, key)
             pv = db.execute('SELECT plan_id FROM plan_versions WHERE id=?', (plan_version_id,)).fetchone()
@@ -588,9 +621,12 @@ class SessionService:
             raise SessionError('plan_not_ready', details=readiness['blocking_reasons'] or [readiness['state']])
         content = version['content']
         skill_pins = version.get('generation', {}).get('skill_pins', [])
+        note_pins = version.get('generation', {}).get('note_pins', [])
         with self.store.read() as db:
             skills = read_pinned_skills(db, skill_pins)
-        result, private = self._preflight(content, skill_pins=skill_pins)
+            notes = self.read_notes(db, note_pins, plan_version_id, content['repositories'])
+        result, private = self._preflight(content, skill_pins=skill_pins, note_pins=note_pins,
+                                          plan_version_id=plan_version_id)
         blocking = result['blocking_reasons']
         if predecessor is not None:
             # A retry repeats the predecessor's pinned intent: its profile VERSION is
@@ -619,24 +655,28 @@ class SessionService:
             current = self.resolve_version(snapshot['profile_version_id'])
             if (current.get('check') or {}).get('image_id') != snapshot.get('image_id'):
                 raise SessionError('execution_profile_changed')
-            if instructions.get('skills', []) != skill_pins:
+            if instructions.get('skills', []) != skill_pins or instructions.get('notes', []) != note_pins:
                 raise SessionError('plan_changed')
             instruction_version = instructions.get('version', VERSION_1)
             publication = dict(publication, state='not_started')
         else:
             snapshot, limits = private['snapshot'], private['limits']
             instruction_version = SKILL_INSTRUCTIONS_VERSION if skill_pins else INSTRUCTIONS_VERSION
+            if note_pins:
+                instruction_version = NOTE_INSTRUCTIONS_VERSION
             policy = content['publication']['policy']
             publication = {'policy': policy, 'requires_explicit_action': policy == 'manual_draft',
                            'requires_full_validation': policy == 'on_success_draft', 'state': 'not_started',
                            'authorized_by_launch': policy == 'on_success_draft'}
         require_skill_share(skill_pins, snapshot, skill_share)
-        if skills:
-            check_skill_context(skill_files(skills), limits['runner'])
+        require_skill_share(note_pins, snapshot, note_share, kind='note')
+        if skills or notes:
+            check_skill_context({**skill_files(skills), **note_files(notes)}, limits['runner'],
+                                kind='note' if notes else 'skill')
         prompt, error = build_prompt(content, plan_version_id=plan_version_id, content_hash=content_hash,
                                      repository_name=repo['full_name'], base_sha=write['revision'],
                                      contexts=context_aliases(content), instructions_version=instruction_version,
-                                     skills=skill_pins)
+                                     skills=skill_pins, notes=note_pins)
         if error:
             raise SessionError('plan_not_ready', details=[error])
         prompt_hash = sha256(prompt.encode())
@@ -648,6 +688,8 @@ class SessionService:
                             'skills': skill_pins, 'plugins': [], 'memory': [], 'warnings': result['warnings']}
         if skill_pins:
             instructions = dict(instructions, skill_share=skill_share)
+        if note_pins:
+            instructions = dict(instructions, notes=note_pins, note_share=note_share)
         if any(k != write['repository_id'] or v != write['revision'] for k, v in acknowledged_base.items()):
             raise SessionError('validation', details=['acknowledged_base'])
         observation = self._launch_observation(key, launch_hash, write, repo)
@@ -682,10 +724,13 @@ class SessionService:
                     or current['vdel'] is not None or current['content_hash'] != content_hash):
                 raise SessionError('plan_not_ready', details=['superseded'])
             pins = instructions.get('skills', [])
-            if _loads(current['generation_json'], {}).get('skill_pins', []) != pins:
+            notes = instructions.get('notes', [])
+            generation = _loads(current['generation_json'], {})
+            if generation.get('skill_pins', []) != pins or generation.get('note_pins', []) != notes:
                 raise SessionError('plan_changed')
-            if pins:
+            if pins or notes:
                 read_pinned_skills(db, pins)
+                self.read_notes(db, notes, plan_version_id, content['repositories'])
                 pinned_version = snapshot['profile_version_id'] if predecessor is not None else None
                 live, _, reasons = self._resolve_profile(snapshot['profile_id'], pinned_version)
                 if reasons:
@@ -696,6 +741,7 @@ class SessionService:
                 if self.providers.settings().get('local_only') is not False:
                     raise SessionError('execution_local_only')
                 require_skill_share(pins, live, instructions.get('skill_share'))
+                require_skill_share(notes, live, instructions.get('note_share'), kind='note')
             if predecessor is not None:
                 if db.execute('SELECT 1 FROM sessions WHERE predecessor_id=?', (predecessor['id'],)).fetchone():
                     raise SessionError('retry_exists')

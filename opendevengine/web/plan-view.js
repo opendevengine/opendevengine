@@ -16,6 +16,11 @@ const READINESS = {
   execution_preflight_failed: () => "The execution check failed. Test the execution profile in Settings.",
   skill_plan_ask_only: () => "This skill-informed plan needs a session preflight before launch.",
   note_plan_ask_only: () => "This plan uses scoped memory and can be reviewed in Ask.",
+  note_unavailable: () => "A pinned memory note revision is unavailable or has changed.",
+  note_expired: () => "A pinned memory note revision expired. Make a new plan with current notes.",
+  note_scope_changed: () => "A pinned memory note is outside this plan’s current conversation or repository scope.",
+  note_context_limit: () => "The pinned memory notes and other references exceed the execution profile’s read-only context limits.",
+  note_manual_publication_required: () => "Use Manual draft PR to review changes from a session that uses memory notes.",
   skill_unavailable: () => "A skill revision on this plan is unavailable or has changed. Make a new plan with available skills.",
   skill_context_limit: () => "The pinned skill revisions exceed the execution profile’s read-only context limits.",
   skill_manual_publication_required: () => "Use Manual draft PR to review changes from a session that uses skills.",
@@ -39,13 +44,18 @@ export function skillRevisionLabel(pin) {
   return `${pin.title || pin.id} · revision ${pin.revision}`;
 }
 
-export function reviewSessionSkillShare({skills, skill_share, destination}, action) {
-  if (!skills?.length) return undefined;
-  if (!skill_share) throw new Error("The skill-sharing preview is unavailable. Reload and review before starting.");
-  const revisions = skills.map(skillRevisionLabel).join("\n");
-  const disclosure = destination?.disclosure || "The coding model can receive the text it reads from these skill revisions.";
-  return window.confirm(`Share these exact skill revisions with the coding model and ${action}?\n\n${revisions}\n\n${disclosure} Skill text read by the agent is also sent to this destination.`)
-    ? skill_share : null;
+export function reviewSessionContextShare({skills, skill_share, notes, note_share, destination}, action) {
+  const approvals = {};
+  for (const [pins, field, approval, name] of [[skills, 'skill_share', skill_share, 'skill'],
+    [notes, 'note_share', note_share, 'memory note']]) {
+    if (!pins?.length) continue;
+    if (!approval) throw new Error(`The ${name} sharing preview is unavailable. Reload and review before starting.`);
+    const revisions = pins.map(skillRevisionLabel).join("\n");
+    const disclosure = destination?.disclosure || `The coding model can receive the text it reads from these ${name} revisions.`;
+    if (!window.confirm(`Share these exact ${name} revisions with the coding model and ${action}?\n\n${revisions}\n\n${disclosure} Text read by the agent is also sent to this destination.`)) return null;
+    approvals[field] = approval;
+  }
+  return approvals;
 }
 
 function section(parent, title, className) {

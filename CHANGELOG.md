@@ -30,6 +30,7 @@ All notable user-visible changes are recorded here. The format follows
   Saved plans need a new version with checks approved. (#9)
 
 ### Added
+- Implementation sessions can read approved plan memory note revisions from read-only context, with a separate sharing approval and manual draft PR publication.
 - Ask supports manually saved conversation and repository notes with optional expiry and explicit remote-sharing approval.
 - Implementation sessions can read the exact skill revisions pinned to a reviewed plan after explicit approval for the coding destination.
 - **Ask** can use selected skill revisions in answers and plans, with explicit sharing approval for remote models.

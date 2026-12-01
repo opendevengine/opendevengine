@@ -31,6 +31,7 @@ from .processes import start_identity
 from .prompt import VERSION_1, build_prompt, context_aliases
 from .redaction import redact_text
 from .service import REVOKED_REASONS, SOURCE_EVENT_TYPES, TERMINAL, _loads
+from .notes import NOTE_DIRECTORY, note_files
 from .skills import (SKILL_DIRECTORY, check_skill_context, read_pinned_skills, require_skill_share,
                      skill_files)
 from .workspace import acquire_github, acquisition_limits, broker_exclusions, canonical, review_changes, sha256
@@ -91,6 +92,7 @@ class Attempt:
         self.repo_rows = []
         self.read_rows = []
         self.skill_pins = []
+        self.note_pins = []
         self.deadline = None
         self.limits = None
         self.last_checkpoint = None
@@ -119,9 +121,9 @@ class Attempt:
                 row = dict(row)
                 if row['stop_reason'] in REVOKED_REASONS:
                     self.terminate('access_revoked', kill=True, override=True)
-                elif self._skill_revocation(db):
-                    row['stop_reason'] = 'skill_unavailable'
-                    self.terminate('access_revoked', kill=True, override=True, durable='skill_unavailable')
+                elif reason := self._context_revocation(db):
+                    row['stop_reason'] = reason
+                    self.terminate('access_revoked', kill=True, override=True, durable=reason)
                 yield db, row
         except LeaseLost:
             self.lost = True
@@ -221,20 +223,22 @@ class Attempt:
     def _code(self):
         return STOP_CODES.get(self.reason, 'policy_denied')
 
-    def _skill_revocation(self, db):
-        if self.skill_pins:
-            try:
+    def _context_revocation(self, db):
+        try:
+            if self.skill_pins:
                 read_pinned_skills(db, self.skill_pins)
-            except SessionError:
-                return True
-        return False
+            if self.note_pins:
+                self.svc.read_notes(db, self.note_pins, self.session['plan_version_id'], self.repo_rows)
+        except SessionError as exc:
+            return exc.code
+        return None
 
     def policy(self, *, full):
         """Live policy outside any model prompt: None or a durable revocation reason."""
-        if self.skill_pins:
+        if self.skill_pins or self.note_pins:
             with self.svc.store.read() as db:
-                if self._skill_revocation(db):
-                    return 'skill_unavailable'
+                if reason := self._context_revocation(db):
+                    return reason
         try:
             if self.svc.providers.settings().get('local_only', True) is not False:
                 return 'policy_changed'
@@ -414,6 +418,8 @@ class Attempt:
                                               'text': self.observe_acks(payload.get('summary', ''))}, critical=True)
 
     def inventory_verified(self):
+        if self.note_pins:
+            self._check(None)
         self.gate.set()
 
     def on_started(self, pid):
@@ -582,6 +588,7 @@ class Attempt:
         self.snapshot = _loads(self.session['profile_snapshot_json'], {})
         self.instructions = _loads(self.session['instructions_json'], {})
         self.skill_pins = self.instructions.get('skills', [])
+        self.note_pins = self.instructions.get('notes', [])
         self.svc._register(self)
         monitor = threading.Thread(target=self._monitor, daemon=True)
         monitor.start()
@@ -695,17 +702,22 @@ class Attempt:
         content = plan['version']['content']
         if content is None or plan['version']['content_hash'] != self.session['content_hash']:
             raise _Abort('blocked', 'plan_unavailable')
-        if self.skill_pins != plan['version'].get('generation', {}).get('skill_pins', []):
+        generation = plan['version'].get('generation', {})
+        if self.skill_pins != generation.get('skill_pins', []) or self.note_pins != generation.get('note_pins', []):
             raise _Abort('blocked', 'plan_changed')
         try:
             require_skill_share(self.skill_pins, snap, self.instructions.get('skill_share'))
+            require_skill_share(self.note_pins, snap, self.instructions.get('note_share'), kind='note')
+            if self.note_pins and _loads(self.session['publication_json'], {}).get('policy') != 'manual_draft':
+                raise SessionError('note_manual_publication_required')
         except SessionError as exc:
             raise _Abort('blocked', exc.code) from None
         repo = self.svc.github.get_repository(self.write_repo)
         prompt, error = build_prompt(content, plan_version_id=self.session['plan_version_id'],
                                      content_hash=self.session['content_hash'], repository_name=repo['full_name'],
                                      base_sha=self.repo_row['base_sha'], contexts=context_aliases(content),
-                                     instructions_version=self.instructions.get('version', VERSION_1), skills=self.skill_pins)
+                                     instructions_version=self.instructions.get('version', VERSION_1),
+                                     skills=self.skill_pins, notes=self.note_pins)
         if error or sha256(prompt.encode()) != self.instructions.get('prompt_sha256'):
             raise _Abort('blocked', error or 'plan_changed')
         try:
@@ -729,11 +741,15 @@ class Attempt:
         context_files, context_manifests = {}, {}
         context_budget = caps['max_total_bytes'] // 2
         context_limits = caps
-        if self.skill_pins:
+        has_pinned_context = bool(self.skill_pins or self.note_pins)
+        context_kind = 'note' if self.note_pins else 'skill'
+        if has_pinned_context:
             try:
                 with self.svc.store.read() as db:
                     context_files = skill_files(read_pinned_skills(db, self.skill_pins))
-                check_skill_context(context_files, limits['runner'])
+                    notes = self.svc.read_notes(db, self.note_pins, self.session['plan_version_id'], self.repo_rows)
+                    context_files.update(note_files(notes))
+                check_skill_context(context_files, limits['runner'], kind=context_kind)
             except SessionError as exc:
                 raise _Abort('blocked', exc.code) from None
             context_budget -= sum(map(len, context_files.values()))
@@ -742,16 +758,18 @@ class Attempt:
             alias = _loads(row['source_manifest_json'], {}).get('alias')
             if self.skill_pins and alias == SKILL_DIRECTORY:
                 raise _Abort('blocked', 'skill_context_conflict')
+            if self.note_pins and alias == NOTE_DIRECTORY:
+                raise _Abort('blocked', 'note_context_conflict')
             acquired = self._acquire(row, context_limits, budget_bytes=max(1, context_budget))
             context_budget -= acquired.manifest['counts']['bytes']
-            if self.skill_pins:
+            if has_pinned_context:
                 context_limits['max_files'] -= acquired.manifest['counts']['files']
             for path, data in acquired.files.items():
                 context_files[alias + '/' + path] = data
             context_manifests[row['repository_id']] = (alias, acquired.manifest)
-        if self.skill_pins:
+        if has_pinned_context:
             try:
-                check_skill_context(context_files, limits['runner'])
+                check_skill_context(context_files, limits['runner'], kind=context_kind)
             except SessionError as exc:
                 raise _Abort('blocked', exc.code) from None
         head = None
@@ -791,7 +809,7 @@ class Attempt:
         modes = {p: m['mode'] for p, m in manifest['files'].items() if m.get('mode') in ('100644', '100755')}
         try:
             handle = self.runner.provision(self.sid, self.workspace.files, image=snap['image_id'], limits=limits['runner'],
-                                           file_modes=modes, context=context_files if self.read_rows or self.skill_pins else None)
+                                           file_modes=modes, context=context_files if self.read_rows or has_pinned_context else None)
         except RunnerError as exc:
             # provision() removes what it created; verify by label instead of assuming.
             leftover = self._owned_leftover()
@@ -821,7 +839,7 @@ class Attempt:
                                     checkpoint=self.checkpoint, ask_user=self.ask_user if caps_adapter.get('ask_user') else None,
                                     excluded_paths=broker_exclusions(manifest))
         endpoint = self.broker.start(self.svc.broker_root)
-        if self.skill_pins:
+        if has_pinned_context:
             self._check(None)
         agent = limits['agent']
         remaining = max(1, int((self.deadline - self.svc.clock()) / 1000) - 10)

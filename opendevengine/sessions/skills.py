@@ -25,13 +25,13 @@ def skill_files(skills):
     return {skill_path(skill): skill['instructions'].encode('utf-8') for skill in skills}
 
 
-def check_skill_context(files, limits):
+def check_skill_context(files, limits, *, kind='skill'):
     try:
         validate_context(files, limits)
     except RunnerError:
-        raise SessionError('skill_context_limit') from None
+        raise SessionError(kind + '_context_limit') from None
     if sum(map(len, files.values())) > acquisition_limits(limits)['max_total_bytes'] // 2:
-        raise SessionError('skill_context_limit')
+        raise SessionError(kind + '_context_limit')
 
 
 def expected_skill_share(pins, snapshot):
@@ -42,7 +42,7 @@ def expected_skill_share(pins, snapshot):
             'pins_sha256': sha256(canonical(pins).encode('utf-8'))}
 
 
-def validate_skill_share(value):
+def validate_skill_share(value, *, kind='skill'):
     if value is None:
         return
     if (not isinstance(value, dict) or set(value) != {'profile_version_id', 'destination', 'pins_sha256'}
@@ -50,9 +50,10 @@ def validate_skill_share(value):
             or not re.fullmatch(r'[A-Za-z0-9_-]{1,200}', value['profile_version_id'])
             or value['destination'] not in ('claude_code:cli_login', 'claude_code:api_key')
             or not re.fullmatch(r'[0-9a-f]{64}', value['pins_sha256'])):
-        raise SessionError('validation', details=['skill_share'])
+        raise SessionError('validation', details=[kind + '_share'])
 
 
-def require_skill_share(pins, snapshot, approval):
+def require_skill_share(pins, snapshot, approval, *, kind='skill'):
     if expected_skill_share(pins, snapshot) != approval:
-        raise SessionError('skill_share_required' if pins else 'validation', details=['skill_share'])
+        field = kind + '_share'
+        raise SessionError(field + '_required' if pins else 'validation', details=[field])
