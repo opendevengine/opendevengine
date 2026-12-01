@@ -12,7 +12,8 @@ keeps your source on your machine unless you explicitly opt a model in.
 
 > **Status: early release (0.1).** The connect → ask → plan → session → draft PR flow
 > works end to end with GitHub, Ollama or OpenAI-compatible models, Docker and the
-> Claude Code CLI. Reusable skills are available in Ask and implementation sessions.
+> Claude Code CLI. Reusable skills work in Ask and implementation sessions; approved
+> plugins and scoped memory are planned and not built yet.
 > See [CHANGELOG.md](CHANGELOG.md) and the [roadmap](#roadmap).
 
 ## What it does
