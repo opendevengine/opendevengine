@@ -62,6 +62,8 @@ def error_status(code):
 class FeatureAPI:
     def __init__(self, platform, github, providers, *, indexing=None, conversations=None, plans=None, routing=None, purge_context=None, select_context=None, execution_profiles=None, sessions=None, publications=None, ai_providers=None, public_base_url='http://127.0.0.1:8765'):
         self.platform, self.github, self.providers = platform, github, providers
+        from .customizations_api import CustomizationsAPI
+        self.customizations_api = CustomizationsAPI(platform.store)
         from .ai_providers_api import AIProvidersAPI
         self.ai_providers_api = AIProvidersAPI(ai_providers)
         self.public_base_url = public_base_url
@@ -88,6 +90,9 @@ class FeatureAPI:
         body = {} if body is None else body
         if method != 'GET' and raw_query:
             raise ValueError('Mutation query parameters are not supported.')
+        response = self.customizations_api.dispatch(method, path, raw_query, body)
+        if response is not None:
+            return response
         response = self.execution_api.dispatch(method,path,raw_query,body)
         if response is not None:
             return response

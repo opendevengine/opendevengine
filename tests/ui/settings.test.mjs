@@ -7,7 +7,7 @@ import { createBrowser, install, settle, visibleText } from "./dom.mjs";
 const url = pathToFileURL(fileURLToPath(new URL("../../opendevengine/web/settings.js", import.meta.url))).href;
 let loads = 0;
 
-async function setup({ connections = [], localOnly = true, failLocal = false, onPrivacyChange } = {}) {
+async function setup({ connections = [], localOnly = true, failLocal = false, onPrivacyChange, customizations } = {}) {
   const b = createBrowser("<!doctype html><html><body><main id=host></main></body></html>", { respond: () => ({ status: 404, body: {} }) });
   install(b);
   loads += 1;
@@ -20,6 +20,7 @@ async function setup({ connections = [], localOnly = true, failLocal = false, on
       state: "STATE123", expires_at: 1, manifest: { name: "opendevengine-abc123", setup_url: "http://127.0.0.1:8765/api/github/callback" } };
     if (path === "/api/settings/model-roles" && method === "GET") return { roles: {}, settings: { local_only: localOnly } };
     if (path === "/api/settings/model-roles" && method === "PATCH") { if (failLocal) throw Object.assign(new Error("http_500. Check configuration."), { status: 500 }); return { settings: body }; }
+    if (path.startsWith("/api/customizations/items")) return customizations(path, method, body);
     return {};
   };
   const sections = { github: b.document.createElement("section"), models: b.document.createElement("section"), agent: null, health: b.document.createElement("section") };
@@ -34,7 +35,7 @@ test("section navigation shows one section at a time", async () => {
   const { page, host } = await setup();
   const nav = host.querySelector("nav");
   assert.deepEqual(nav.querySelectorAll("a").map((a) => [a.textContent, a.getAttribute("href")]),
-    [["GitHub", "#/settings/github"], ["AI providers", "#/settings/providers"], ["Privacy", "#/settings/privacy"], ["System health", "#/settings/health"]]);
+    [["GitHub", "#/settings/github"], ["AI providers", "#/settings/providers"], ["Customizations", "#/settings/customizations"], ["Privacy", "#/settings/privacy"], ["System health", "#/settings/health"]]);
   await page.show("health");
   assert.equal(nav.querySelector('a[aria-current="page"]').textContent, "System health");
   assert.match(visibleText(host), /Health cards/);
@@ -43,6 +44,87 @@ test("section navigation shows one section at a time", async () => {
   assert.match(visibleText(host), /AI provider settings aren't available in this build\./);
   await page.show("models");  // old links land on AI providers
   assert.equal(nav.querySelector('a[aria-current="page"]').textContent, "AI providers");
+});
+
+test("Customizations saves, previews and deletes local skills with inert text", async () => {
+  const itemsPath = "/api/customizations/items";
+  const itemPath = itemsPath + "/skill_example";
+  const revisions = [];
+  const { b, page, host, calls } = await setup({
+    customizations(path, method, body) {
+      if (path === itemsPath + "?limit=25") return { items: revisions.slice(-1), next_cursor: null };
+      if (method === "POST" || method === "PATCH") {
+        const item = { id: "skill_example", revision: revisions.length + 1, title: body.title, text: body.text };
+        revisions.push(item);
+        return item;
+      }
+      if (path === itemPath + "?revision=1") return revisions[0];
+      if (method === "GET" && path === itemPath) return revisions.at(-1);
+      if (method === "DELETE") {
+        revisions.length = 0;
+        return { deleted: true };
+      }
+      assert.fail(`Unexpected request ${method} ${path}`);
+    },
+  });
+  b.window.confirm = () => true;
+  const findButton = (label) => host.querySelectorAll("button").find((item) => item.textContent === label);
+  await page.show("customizations");
+  await settle();
+  assert.match(visibleText(host), /No skills saved/);
+  const title = host.querySelector("input");
+  const text = host.querySelector("textarea");
+  const literalTitle = "<img src=x onerror=alert(1)>";
+  const literalText = "</textarea><script>alert(1)</script>";
+  title.value = literalTitle;
+  text.value = literalText;
+  await page.show("customizations");
+  assert.equal(host.querySelector("textarea").value, literalText);
+  findButton("Save skill").click();
+  await settle();
+  assert.deepEqual(calls.find(([method]) => method === "POST"), ["POST", itemsPath, { title: literalTitle, text: literalText }]);
+  assert.ok(findButton(literalTitle));
+  assert.equal(host.querySelector("img"), null);
+  assert.equal(host.querySelector("script"), null);
+
+  text.value = "Updated";
+  findButton("Save new revision").click();
+  await settle();
+  assert.deepEqual(calls.find(([method]) => method === "PATCH"), ["PATCH", itemPath, { expected_revision: 1, title: literalTitle, text: "Updated" }]);
+  findButton("Previous revision").click();
+  await settle();
+  assert.equal(text.readOnly, true);
+  assert.equal(text.value, literalText);
+  assert.equal(findButton("Save new revision").hidden, true);
+  findButton("Load latest revision").click();
+  await settle();
+  assert.equal(text.readOnly, false);
+  assert.equal(text.value, "Updated");
+  findButton("Delete skill").click();
+  await settle();
+  assert.deepEqual(calls.find(([method]) => method === "DELETE"), ["DELETE", itemPath, { expected_revision: 2 }]);
+  assert.match(visibleText(host), /No skills saved/);
+});
+
+test("Customizations keeps unsaved text when a revision changes elsewhere", async () => {
+  const item = { id: "skill_example", revision: 1, title: "Review", text: "Original" };
+  const { page, host } = await setup({
+    customizations(path, method) {
+      if (method === "PATCH") throw Object.assign(new Error("conflict"), { code: "conflict" });
+      if (path.endsWith("?limit=25")) return { items: [item], next_cursor: null };
+      return item;
+    },
+  });
+  const click = (label) => host.querySelectorAll("button").find((element) => element.textContent === label).click();
+  await page.show("customizations");
+  await settle();
+  click("Review");
+  await settle();
+  host.querySelector("textarea").value = "Draft update";
+  click("Save new revision");
+  await settle();
+  assert.equal(host.querySelector("textarea").value, "Draft update");
+  assert.match(visibleText(host), /This skill changed/);
 });
 
 test("GitHub callback status does not leak into other settings sections", async () => {

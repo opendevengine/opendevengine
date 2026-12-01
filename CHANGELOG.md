@@ -30,6 +30,7 @@ All notable user-visible changes are recorded here. The format follows
   Saved plans need a new version with checks approved. (#9)
 
 ### Added
+- **Settings → Customizations** saves reusable plain-text skills with revision history in the local workspace.
 - The coding agent can run Claude Code with an Anthropic API key, kept in your OS vault and
   passed only to the Claude Code process.
 
