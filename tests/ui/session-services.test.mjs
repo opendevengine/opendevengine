@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {readFileSync} from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createBrowser,install,input,settle,visibleText} from './dom.mjs';
 import {createAskPanel} from '../../opendevengine/web/ask.js';
 import {createSessionPanel,createExecutionSettings} from '../../opendevengine/web/sessions.js';
@@ -17,7 +18,14 @@ function bridge(){
 const button=(root,text)=>[...root.querySelectorAll('button')].find(n=>n.textContent===text);
 const field=(root,text)=>[...root.querySelectorAll('label')].find(n=>n.textContent.startsWith(text))?.querySelector('input, textarea, select');
 const composer=root=>field(root,'Send guidance');
-const wait=async predicate=>{for(let i=0;i<300;i++){if(predicate())return;await settle(2);}assert.ok(predicate(),'UI did not settle');};
+async function wait(predicate) {
+ const deadline = performance.now() + 20_000;
+ while (!predicate()) {
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) assert.fail('UI did not settle');
+  await delay(Math.min(5, remaining));
+ }
+}
 
 test('real FeatureAPI/profile/plan/session services: immutable launch, durable message replay, diff/checks, retry and access redaction',async()=>{
  const api=bridge();let sessionsUI,executionUI;
@@ -26,15 +34,18 @@ test('real FeatureAPI/profile/plan/session services: immutable launch, durable m
   assert.equal(plan.version.readiness.state,'ready');assert.equal(profile.check.status,'passed');
   const b=createBrowser(html,{hash:`#/plans/${plan.id}/${plan.version.id}`,respond:(m,u,o)=>api.call(u,m,o.body?JSON.parse(o.body):undefined)});install(b);b.window.confirm=()=>true;
   b.document.getElementById('view-ask').hidden=false;b.document.getElementById('view-sessions').hidden=false;
-  const ask=await createAskPanel({host:b.document.getElementById('view-ask')});await settle();
-  assert.match(visibleText(ask.panel),new RegExp(profile.active_version_id));assert.equal(button(ask.panel,'Start session').disabled,false);
+  const ask=await createAskPanel({host:b.document.getElementById('view-ask')});
+  const start=()=>button(ask.panel,'Start session');
+  await wait(()=>start()?.disabled===false);
+  assert.match(visibleText(ask.panel),new RegExp(profile.active_version_id));
   // Saving a publication choice is a manual immutable edit, never model authority.
   const policy=field(ask.panel,'Publication policy for');policy.value='on_success_draft';policy.dispatchEvent({type:'change',bubbles:true});button(ask.panel,'Save immutable version').click();
-  await wait(()=>b.window.location.hash!==`#/plans/${plan.id}/${plan.version.id}`);await wait(()=>!!button(ask.panel,'Start session'));await settle();
+  await wait(()=>b.window.location.hash!==`#/plans/${plan.id}/${plan.version.id}`);
+  await wait(()=>start()?.disabled===false);
   const saved=(await api.call(`/api/plans/${plan.id}`)).body;assert.equal(saved.version.version,2);assert.equal(saved.version.content.publication.policy,'on_success_draft');assert.equal((await api.call(`/api/plans/${plan.id}?version_id=${plan.version.id}`)).body.version.content.publication.policy,'manual_draft');
-  button(ask.panel,'Start session').click();await wait(()=>b.window.location.hash.startsWith('#/sessions/'));const sid=b.window.location.hash.slice(11);
+  start().click();await wait(()=>b.window.location.hash.startsWith('#/sessions/'));const sid=b.window.location.hash.slice(11);
   const request=async(path,method='GET',body)=>{const result=await api.call(path,method,body);if(result.status>=400){const e=new Error(result.body.code);e.status=result.status;e.code=result.body.code;throw e;}return result.body;};
-  sessionsUI=createSessionPanel({host:b.document.getElementById('sessions-content'),request,pollMs:1e6});sessionsUI.open();await wait(()=>!button(sessionsUI.panel,'Send').disabled);
+  sessionsUI=createSessionPanel({host:b.document.getElementById('sessions-content'),request,pollMs:1e6});sessionsUI.open();await wait(()=>button(sessionsUI.panel,'Send')?.disabled===false);
   input(composer(sessionsUI.panel),'Please preserve the public function signature');button(sessionsUI.panel,'Send').click();await wait(()=>visibleText(sessionsUI.panel).includes('Guidance · queued'));
   const messages=await api.call(`/api/sessions/${sid}/messages?limit=50`);assert.equal(messages.body.items.length,1);assert.equal(messages.body.items[0].content,'Please preserve the public function signature');
   await api.call('/test/run','POST');await sessionsUI.refresh();await settle();
