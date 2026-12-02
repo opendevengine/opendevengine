@@ -2,9 +2,12 @@
 import hashlib
 import json
 from pathlib import PurePosixPath
+from opendevengine.execution import presets
 from opendevengine.platform.clock import now_ms, new_id
 from opendevengine.platform.errors import InvalidTransition, NotFound
 from .common import encode, text, one, page, eligible, citation, export_text
+
+_KEEP_PRESET = object()
 
 
 def shape(value, required, optional=()):
@@ -131,7 +134,7 @@ class PlanService:
             raise ValueError('Invalid publication policy.')
         return content
 
-    def _insert(self,db,plan_id,content,parent,source,profile,generation,conversation_id):
+    def _insert(self,db,plan_id,content,parent,source,profile,generation,conversation_id,*,preset_selection=_KEEP_PRESET):
         if source not in ('manual','model','amendment') or source=='model' and not profile:
             raise ValueError('Invalid version provenance.')
         scope_revision=None
@@ -149,6 +152,7 @@ class PlanService:
             # Only the user's own edits can approve a validation command to run as shell.
             content={**content,'validation':[{**item,'approved':False} for item in content['validation']]}
         generation=dict(generation or {})
+        plugin = None
         number=1
         if parent is not None:
             parent_row=one(db,'plan_versions',parent)
@@ -156,6 +160,26 @@ class PlanService:
             inherited=json.loads(parent_row['generation_json']).get('skill_pins')
             if inherited:
                 generation.setdefault('skill_pins',inherited)
+            if preset_selection is _KEEP_PRESET:
+                previous = json.loads(parent_row['content_json'])['execution_context']['plugins']
+                if previous:
+                    bound = previous[0]
+                    revoked = db.execute('SELECT 1 FROM preset_revocations WHERE plan_version_id=? AND grant_digest=?',
+                                         (parent, presets.digest(bound))).fetchone()
+                    selection = {k: v for k, v in bound.items() if k not in ('snapshot_id', 'base_sha')}
+                    try:
+                        if not revoked and presets.pin_selection(selection, content['repositories']) == bound:
+                            plugin = bound
+                    except ValueError:
+                        pass  # A changed source binding or retired catalog requires a fresh selection.
+        if preset_selection is not _KEEP_PRESET and preset_selection is not None:
+            if source != 'manual':
+                raise ValueError('Only a user can select a preset.')
+            plugin = presets.pin_selection(preset_selection, content['repositories'])
+        if plugin is not None:
+            if eligible(self.index,plugin['repository_id']).get('kind') != 'github':
+                raise ValueError('Choose a read-only GitHub repository from this plan.')
+            content = {**content, 'execution_context': {**content['execution_context'], 'plugins': [plugin]}}
         ident=new_id('pv'); now=self.clock(); canonical=encode(content)
         db.execute('INSERT INTO plan_versions (id,plan_id,version,parent_version_id,scope_revision,content_json,content_hash,source,profile_version_id,generation_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',(ident,plan_id,number,parent,scope_revision,canonical,hashlib.sha256(canonical.encode()).hexdigest(),source,profile,encode(generation or {}),now))
         db.execute('UPDATE plans SET latest_version_id=?,title=?,updated_at=? WHERE id=?',(ident,content['goal'][:200],now,plan_id))
@@ -169,7 +193,8 @@ class PlanService:
             self._insert(db,ident,content,None,source,profile_version_id,generation,conversation_id)
         return self.get(ident)
 
-    def save_version(self,plan_id,content,parent_version_id,source='manual',profile_version_id=None,generation=None):
+    def save_version(self,plan_id,content,parent_version_id,source='manual',profile_version_id=None,generation=None,
+                     *,preset_selection=_KEEP_PRESET):
         with self.store.read() as db:
             plan=one(db,'plans',plan_id)
         content=self.validate(content,plan['conversation_id'])
@@ -177,8 +202,21 @@ class PlanService:
             plan=one(db,'plans',plan_id)
             if plan['deleted_at'] is not None or plan['latest_version_id']!=parent_version_id:
                 raise InvalidTransition('Plan version changed.')
-            self._insert(db,plan_id,content,parent_version_id,source,profile_version_id,generation,plan['conversation_id'])
+            self._insert(db,plan_id,content,parent_version_id,source,profile_version_id,generation,
+                         plan['conversation_id'],preset_selection=preset_selection)
         return self.get(plan_id)
+
+    def revoke_preset(self, plan_id, version_id):
+        with self.store.transaction() as db:
+            version = one(db, 'plan_versions', version_id)
+            if version['plan_id'] != plan_id or not version['content_json']:
+                raise NotFound('Version unavailable.')
+            plugins = json.loads(version['content_json'])['execution_context']['plugins']
+            if not plugins:
+                raise NotFound('Preset grant unavailable.')
+            db.execute('INSERT OR IGNORE INTO preset_revocations VALUES (?,?,?)',
+                       (version_id, presets.digest(plugins[0]), self.clock()))
+        return {'revoked': True}
 
     def _readiness(self,plan,version):
         c=version['content']; reasons=[]; warnings=[]; freshness={}; execution=None
@@ -227,7 +265,10 @@ class PlanService:
             reasons.append('execution_not_configured')
         elif self.execution_preflight:
             try:
-                check=self.execution_preflight(c,skill_pins=pins) if pins else self.execution_preflight(c)
+                options = {'skill_pins': pins} if pins else {}
+                if c['execution_context']['plugins']:
+                    options.update(plan_version_id=version['id'], content_hash=version['content_hash'])
+                check=self.execution_preflight(c,**options)
                 reasons.extend(check['blocking_reasons']); warnings.extend(check['warnings'])
                 execution=check.get('execution') if isinstance(check.get('execution'),dict) else None
                 if pins and not check['blocking_reasons'] and not (execution or {}).get('skill_share'):

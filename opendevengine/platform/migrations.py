@@ -69,6 +69,14 @@ MIGRATIONS += (Migration(17, "customization_library", (
         PRIMARY KEY (item_id, revision)
     )""",
 )),)
+MIGRATIONS += (Migration(18, "preset_revocations", (
+    """CREATE TABLE preset_revocations (
+        plan_version_id TEXT NOT NULL REFERENCES plan_versions(id),
+        grant_digest TEXT NOT NULL,
+        revoked_at INTEGER NOT NULL,
+        PRIMARY KEY (plan_version_id, grant_digest)
+    )""",
+)),)
 LATEST_VERSION = MIGRATIONS[-1].version
 
 
