@@ -157,9 +157,10 @@ class PlanService:
         if parent is not None:
             parent_row=one(db,'plan_versions',parent)
             number=parent_row['version']+1
-            inherited=json.loads(parent_row['generation_json']).get('skill_pins')
-            if inherited:
-                generation.setdefault('skill_pins',inherited)
+            inherited=json.loads(parent_row['generation_json'])
+            for key in ('skill_pins','note_pins'):
+                if inherited.get(key):
+                    generation.setdefault(key,inherited[key])
             if preset_selection is _KEEP_PRESET:
                 previous = json.loads(parent_row['content_json'])['execution_context']['plugins']
                 if previous:
@@ -222,6 +223,8 @@ class PlanService:
         c=version['content']; reasons=[]; warnings=[]; freshness={}; execution=None
         if c is None:
             return dict(state='draft',blocking_reasons=['deleted'],warnings=[],source_freshness={})
+        if version['generation'].get('note_pins'):
+            reasons.append('note_plan_ask_only')
         pins=version['generation'].get('skill_pins',[])
         if pins and self.execution_preflight is None:
             reasons.append('skill_plan_ask_only')
@@ -312,7 +315,9 @@ class PlanService:
     def export(self,plan_id,version_id=None):
         version=self.get(plan_id,version_id)['version']; c=version['content']
         markdown='[Deleted or unavailable plan]'
-        if c is not None:
+        if version['generation'].get('note_pins'):
+            markdown='[Memory-informed plan omitted]'
+        elif c is not None:
             from urllib.parse import urlencode
             markdown='# '+export_text(c['goal'])+'\n\nVersion: '+version['id']+'\nHash: '+version['content_hash']+'\n\n'
             markdown+='## User request\n\n'+export_text(c['user_request'])+'\n\n## Repository scope\n\n'

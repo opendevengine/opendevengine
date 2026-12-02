@@ -1,4 +1,5 @@
 """Local skill revisions through SQLite and the loopback HTTP boundary."""
+import hashlib
 import http.client
 import json
 from tempfile import TemporaryDirectory
@@ -15,6 +16,31 @@ from opendevengine.platform.db import Store
 
 
 class SkillMigrationTests(unittest.TestCase):
+    def test_note_migration_preserves_existing_skill_revisions_and_pins(self):
+        ident = 'skill_' + 'a' * 24
+        with TemporaryDirectory() as directory:
+            previous = tuple(m for m in migrations.MIGRATIONS if m.version <= 17)
+            with patch.object(migrations, 'MIGRATIONS', previous), patch.object(migrations, 'LATEST_VERSION', 17):
+                store = Store.open(directory)
+                try:
+                    with store.transaction() as db:
+                        db.execute("INSERT INTO customization_items VALUES (?, 'skill', 1)", (ident,))
+                        db.executemany('INSERT INTO customization_revisions VALUES (?,?,?,?,?)',
+                                       [(ident, 1, 'Review', 'Read the diff.', 1),
+                                        (ident, 2, 'Review', 'Run the tests.', 2)])
+                finally:
+                    store.close()
+
+            store = Store.open(directory)
+            try:
+                library = SkillLibrary(store)
+                old = library.get(ident, revision=1)
+                self.assertEqual(old['digest'], hashlib.sha256(b'["Review", "Read the diff."]').hexdigest())
+                self.assertEqual(library.get(ident)['revision'], 2)
+                self.assertEqual(library.list(kind='note')['items'], [])
+            finally:
+                store.close()
+
     def test_existing_workspace_gets_an_empty_library_and_keeps_its_data(self):
         with TemporaryDirectory() as directory:
             previous = tuple(m for m in migrations.MIGRATIONS if m.version <= 16)
@@ -75,6 +101,27 @@ class SkillHTTPTests(unittest.TestCase):
         status, item = self.request('POST', ITEMS_PATH, {'title': title, 'text': text})
         self.assertEqual(status, 201)
         return item
+
+    def test_note_crud_checks_conversation_scope_and_preserves_revisions(self):
+        with self.store.transaction() as db:
+            db.executemany('INSERT INTO conversations (id,title,scope_json,created_at,updated_at) '
+                           "VALUES (?, 'Fixture', '[]', 1, 1)", [('conv_one',), ('conv_two',)])
+        payload = {'kind': 'note', 'title': 'Workflow', 'text': 'Review the diff.',
+                   'scope_kind': 'conversation', 'scope_id': 'conv_one', 'scope_revision': 1}
+        self.assertEqual(self.request('POST', ITEMS_PATH, {**payload, 'scope_revision': 2})[0], 409)
+        status, note = self.request('POST', ITEMS_PATH, payload)
+        self.assertEqual(status, 201)
+        path = ITEMS_PATH + '/' + note['id']
+        self.assertEqual(self.request('GET', path + '?revision=1&conversation_id=conv_one'), (200, note))
+        self.assertEqual(self.request('GET', path + '?revision=1&conversation_id=conv_two')[0], 404)
+        self.assertEqual(self.request('GET', ITEMS_PATH)[1]['items'], [])
+        self.assertEqual(self.request('GET', ITEMS_PATH + '?kind=note&conversation_id=conv_two')[1]['items'], [])
+        update = {'title': 'Workflow', 'text': 'Run the tests.', 'expected_revision': 1}
+        self.assertEqual(self.request('PATCH', path, {**update, 'scope_id': 'conv_two'})[0], 400)
+        self.assertEqual(self.request('PATCH', path, update)[0], 200)
+        self.assertEqual(self.request('GET', path + '?revision=1'), (200, note))
+        self.assertEqual(self.request('DELETE', path, {'expected_revision': 2}), (200, {'deleted': True}))
+        self.assertEqual(self.request('GET', path + '?revision=1')[0], 404)
 
     def test_pagination_excludes_payload_and_validates_cursor(self):
         self.assertEqual(self.request('GET', ITEMS_PATH), (200, {'items': [], 'next_cursor': None}))

@@ -109,6 +109,59 @@ test("Ask previews the selected skill as text and reuses its exact destination a
   assert.doesNotMatch(visibleText(b.ui.panel), /1 selected/);
 });
 
+test("Ask saves a manually written note to the current scope and sends only its explicit pin", async () => {
+  const pin = { id: "note_example", revision: 1, digest: "a".repeat(64) };
+  const text = "<img src=x onerror=alert(1)>";
+  const conversation = { id: "c", title: "Confirmation", scope_revision: 3,
+    repository_ids: ["gh:1"], messages: [], runs: [], plans: [] };
+  const posts = [];
+  let note;
+  const b = await boot((method, path, options) => {
+    if (path === "/api/conversations") return { items: [conversation] };
+    if (path === "/api/conversations/c") return conversation;
+    if (path === "/api/repositories/gh%3A1/context") return REPOS["gh:1"];
+    if (path === "/api/settings/model-roles") return { roles: {} };
+    if (method === "POST" && path === "/api/customizations/items") {
+      posts.push(JSON.parse(options.body));
+      note = { ...posts[0], ...pin, updated_at: Date.now() };
+      return note;
+    }
+    if (path === "/api/customizations/items?limit=25&kind=note&conversation_id=c") {
+      return { items: [note], next_cursor: null };
+    }
+    if (path === "/api/customizations/items/note_example?revision=1&conversation_id=c") return note;
+    if (method === "POST" && path === "/api/conversations/c/messages") {
+      posts.push(JSON.parse(options.body));
+      return { id: "run", state: "queued" };
+    }
+    return { status: 404, body: { code: "not_found" } };
+  }, { hash: "#/ask/c" });
+  b.button("Save note").click();
+  const dialog = b.document.querySelector("dialog.modal");
+  assert.equal(dialog.querySelector("textarea").value, "");
+  assert.match(visibleText(dialog), /storefront-app/);
+  input(dialog.querySelector("input"), "Mail workflow");
+  input(dialog.querySelector("textarea"), text);
+  dialog.querySelectorAll("button").find((n) => n.textContent === "Save note").click();
+  await settle();
+  assert.deepEqual(posts[0], { kind: "note", title: "Mail workflow", text, expires_at: null,
+    scope_kind: "conversation", scope_id: "c", scope_revision: 3 });
+  b.button("Memory notes").click();
+  await settle();
+  b.button("Mail workflow").click();
+  await settle();
+  const picker = b.ui.panel.querySelectorAll(".ask-skills")
+    .find((section) => section.getAttribute("aria-label") === "Memory notes for this message");
+  assert.equal(picker.querySelector("pre").textContent, text);
+  assert.equal(picker.querySelector("img"), null);
+  b.button("Attach this revision").click();
+  input(b.ui.panel.querySelector(".composer-v2 textarea"), "Explain confirmation");
+  b.button("Send").click();
+  await settle();
+  assert.deepEqual(posts[1].note_pins, [pin]);
+  assert.equal(JSON.stringify(posts[1]).includes(text), false);
+});
+
 test("adding a 5th repository mid-conversation patches scope, logs it and marks the plan stale", async () => {
   let c = { id: "c", title: "Deploy flow", scope_revision: 4, repository_ids: ["gh:1", "gh:2", "gh:3", "gh:4"], runs: [],
     messages: [{ id: "m1", role: "user", content: "Plan it", state: "complete", created_at: 1 }], plans: [{ id: "plan_1", title: "Deploy plan", latest_version_id: "v1", created_at: 2 }] };

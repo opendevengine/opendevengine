@@ -18,6 +18,12 @@ const ERROR_WORDS = {
   skill_selection_required: "Attach the same skill revisions used by this plan before refining it.",
   skill_share_required: "Approve sharing with the selected model destination and send again.",
   skill_context_overflow: "The selected skills do not fit in the model context. Choose fewer or shorter skill revisions.",
+  note_unavailable: "A selected memory note is unavailable or changed. Review the selection and send again.",
+  note_expired: "A selected memory note expired. Remove it or review a current revision.",
+  note_scope_changed: "A selected memory note is outside this conversation’s current scope.",
+  note_selection_required: "Attach the memory note revisions used by this plan before refining it.",
+  note_share_required: "Approve sharing the selected notes with this model destination and send again.",
+  note_context_overflow: "The selected notes and skills do not fit. Choose fewer or shorter revisions.",
   provider_target_changed: "The model destination changed. Review the destination and send again.",
 };
 const DONE = new Set(["complete", "completed", "failed", "cancelled"]);

@@ -63,7 +63,7 @@ class FeatureAPI:
     def __init__(self, platform, github, providers, *, indexing=None, conversations=None, plans=None, routing=None, purge_context=None, select_context=None, execution_profiles=None, sessions=None, publications=None, ai_providers=None, public_base_url='http://127.0.0.1:8765'):
         self.platform, self.github, self.providers = platform, github, providers
         from .customizations_api import CustomizationsAPI
-        self.customizations_api = CustomizationsAPI(platform.store)
+        self.customizations_api = CustomizationsAPI(platform.store, index=indexing)
         from .ai_providers_api import AIProvidersAPI
         self.ai_providers_api = AIProvidersAPI(ai_providers)
         self.public_base_url = public_base_url

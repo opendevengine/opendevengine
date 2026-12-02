@@ -35,7 +35,8 @@ class AskAPI:
                 q=query_fields(raw_query,{'limit','cursor'})
                 return APIResponse(200,self.conversations.list_messages(conversation_id,limit=page_limit(q.get('limit',50)),cursor=q.get('cursor')))
             if method=='POST' and operation=='messages':
-                data=fields(body,{'content','client_request_id','intent','refinement_target','skill_pins','skill_shares'},{'content','client_request_id'})
+                data=fields(body,{'content','client_request_id','intent','refinement_target','skill_pins','skill_shares',
+                                  'note_pins','note_shares'},{'content','client_request_id'})
                 return APIResponse(202,self.conversations.send(conversation_id,**data))
             if method=='PATCH' and operation is None:
                 data=fields(body,{'repository_ids','expected_revision'},{'repository_ids','expected_revision'})
