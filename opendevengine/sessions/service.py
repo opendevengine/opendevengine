@@ -25,6 +25,7 @@ from .prompt import (INSTRUCTIONS_VERSION, NOTE_INSTRUCTIONS_VERSION, SKILL_INST
 from .redaction import event_payload, redact_text
 from .skills import (SKILL_DIRECTORY, check_skill_context, expected_skill_share, read_pinned_skills,
                      require_skill_share, skill_files, validate_skill_share)
+from . import presets
 from .workspace import canonical, sha256
 
 ACTIVE = ('queued', 'provisioning', 'running', 'validating', 'waiting_for_user', 'stopping')
@@ -42,7 +43,8 @@ AGENT_LIMITS = {'wall_seconds': (1, 3600, 600), 'max_turns': (1, 40, 12),
                 'max_budget_usd': (0, 10, 1.0), 'max_output_bytes': (1024, 1024 * 1024, 524288)}
 SERVICE_LIMITS = {'artifact_bytes': 32 * 1024 * 1024, 'max_events': 5000, 'question_wait_seconds': 900,
                   'validation_timeout_seconds': 300, 'max_validations': 20}
-REVOKED_REASONS = ('access_revoked', 'repository_purged', 'policy_changed', 'skill_unavailable', *NOTE_REVOCATIONS)
+REVOKED_REASONS = ('access_revoked', 'repository_purged', 'policy_changed', 'skill_unavailable',
+                   'preset_unavailable', 'preset_revoked', *NOTE_REVOCATIONS)
 # Reasons rooted in the pinned profile version; a retry rechecks them on that version.
 PROFILE_REASONS = frozenset({'execution_test_required', 'execution_test_failed', 'execution_test_interrupted',
                              'execution_test_pending', 'execution_image_unpinned', 'execution_profile_unavailable',
@@ -98,6 +100,13 @@ def agent_limits(value):
             raise SessionError('invalid_profile_limits')
         out[key] = item if key == 'max_budget_usd' else int(item)
     return out
+
+
+def _validate_preset_share(value):
+    try:
+        validate_skill_share(value)
+    except SessionError:
+        raise SessionError('validation', details=['preset_share']) from None
 
 
 class SessionService:
@@ -298,6 +307,8 @@ class SessionService:
             try:
                 read_pinned_skills(db, instructions.get('skills', []))
                 self.read_notes(db, instructions.get('notes', []), row['plan_version_id'], rows)
+                if instructions.get('plugins'):
+                    presets.check_grant(db, row['plan_version_id'], row['content_hash'], instructions['plugins'][0])
             except SessionError as exc:
                 return {'available': False, 'reason': exc.code}
         if not rows:
@@ -365,7 +376,7 @@ class SessionService:
                     'agent_model': config.get('agent_model'), 'checked_at': check.get('checked_at')}
         return snapshot, limits, reasons
 
-    def _preflight(self, content, *, skill_pins=(), note_pins=(), plan_version_id=None):
+    def _preflight(self, content, *, skill_pins=(), note_pins=(), plan_version_id=None, content_hash=None):
         reasons, warnings, private = [], [], {}
         execution = None
         if not isinstance(content, dict):
@@ -419,6 +430,19 @@ class SessionService:
         if runtime['status'] == 'runtime_in_use':
             reasons.append('runtime_in_use')
         skill_preview, note_preview, skill_context = [], [], {}
+        grant = None
+        try:
+            grant = presets.grant_for(content)
+            if grant:
+                aliases = [alias for alias, _, _ in context_aliases(content)]
+                if len(aliases) != len(set(aliases)) or SKILL_DIRECTORY in aliases:
+                    raise SessionError('preset_unavailable')
+                if excluded(grant['subtree'], self.live_exclusions(grant['repository_id'])):
+                    raise SessionError('preset_unavailable')
+                with self.store.read() as db:
+                    presets.check_grant(db, plan_version_id, content_hash, grant)
+        except SessionError as exc:
+            reasons.append(exc.code)
         if skill_pins:
             try:
                 with self.store.read() as db:
@@ -461,14 +485,17 @@ class SessionService:
                 execution.update(skills=skill_preview, skill_share=expected_skill_share(skill_pins, snapshot))
             if note_preview:
                 execution.update(notes=note_preview, note_share=expected_skill_share(note_pins, snapshot))
+            if grant:
+                execution.update(preset={**grant, 'catalog': presets.spec.catalog()},
+                                 preset_share=presets.expected_share(plan_version_id, content_hash, grant, snapshot))
         private.update(snapshot=snapshot, limits=limits)
         return {'blocking_reasons': sorted(set(reasons)), 'warnings': sorted(set(warnings)), 'execution': execution}, private
 
-    def preflight(self, plan_content, *, skill_pins=(), note_pins=(), plan_version_id=None):
+    def preflight(self, plan_content, *, skill_pins=(), note_pins=(), plan_version_id=None, content_hash=None):
         """Read-only, bounded and cached briefly. Never probes Docker or models."""
-        if skill_pins or note_pins:
+        if skill_pins or note_pins or plan_version_id is not None:
             return self._preflight(plan_content, skill_pins=skill_pins, note_pins=note_pins,
-                                   plan_version_id=plan_version_id)[0]
+                                   plan_version_id=plan_version_id, content_hash=content_hash)[0]
         key = sha256(canonical(plan_content).encode()) if isinstance(plan_content, dict) else None
         now = time.monotonic()
         cached = self._preflight_cache.get(key) if key else None
@@ -487,7 +514,7 @@ class SessionService:
         return dict(row) if row else None
 
     def launch(self, plan_version_id, content_hash, idempotency_key, acknowledged_base=None, skill_share=None,
-               note_share=None):
+               note_share=None, preset_share=None):
         _ident(plan_version_id, 'plan_version_id')
         _ident(content_hash, 'content_hash')
         if not isinstance(idempotency_key, str) or not _KEY_RE.match(idempotency_key):
@@ -497,11 +524,14 @@ class SessionService:
             raise SessionError('validation', details=['acknowledged_base'])
         validate_skill_share(skill_share)
         validate_skill_share(note_share, kind='note')
+        _validate_preset_share(preset_share)
         launch_data = {'kind': 'launch', 'plan_version_id': plan_version_id, 'content_hash': content_hash}
         if skill_share is not None:
             launch_data['skill_share'] = skill_share
         if note_share is not None:
             launch_data['note_share'] = note_share
+        if preset_share is not None:
+            launch_data['preset_share'] = preset_share
         launch_hash = sha256(canonical(launch_data).encode())
         with self.store.read() as db:
             saved = db.execute('SELECT * FROM launch_base_observations WHERE idempotency_key=?', (idempotency_key,)).fetchone()
@@ -518,9 +548,10 @@ class SessionService:
         if existing and _loads(existing['instructions_json'], {}).get('acknowledged_base', {}) != acknowledged_base:
             raise SessionError('idempotency_conflict')
         return self._create(plan_version_id, content_hash, idempotency_key, launch_hash, None,
-                            acknowledged_base, skill_share, note_share)
+                            acknowledged_base, skill_share, note_share, preset_share)
 
-    def retry(self, session_id, idempotency_key, acknowledged_base=None, skill_share=None, note_share=None):
+    def retry(self, session_id, idempotency_key, acknowledged_base=None, skill_share=None, note_share=None,
+              preset_share=None):
         self._require_retained(session_id)
         _ident(session_id, 'session_id')
         if not isinstance(idempotency_key, str) or not _KEY_RE.match(idempotency_key):
@@ -531,12 +562,15 @@ class SessionService:
             successor = db.execute('SELECT idempotency_key FROM sessions WHERE predecessor_id=?', (session_id,)).fetchone()
         validate_skill_share(skill_share)
         validate_skill_share(note_share, kind='note')
+        _validate_preset_share(preset_share)
         launch_data = {'kind': 'retry', 'predecessor_id': session_id, 'plan_version_id': pred['plan_version_id'],
                        'content_hash': pred['content_hash']}
         if skill_share is not None:
             launch_data['skill_share'] = skill_share
         if note_share is not None:
             launch_data['note_share'] = note_share
+        if preset_share is not None:
+            launch_data['preset_share'] = preset_share
         launch_hash = sha256(canonical(launch_data).encode())
         if acknowledged_base is None:
             acknowledged_base = _loads(pred['instructions_json'], {}).get('acknowledged_base', {})
@@ -561,7 +595,7 @@ class SessionService:
         if pred['state'] not in TERMINAL:
             raise SessionError('session_active')
         return self._create(pred['plan_version_id'], pred['content_hash'], idempotency_key, launch_hash, pred,
-                            acknowledged_base, skill_share, note_share)
+                            acknowledged_base, skill_share, note_share, preset_share)
 
     def _launch_observation(self, key, launch_hash, write, repo):
         # Persist the first decision before refusing creation. Replays never contact
@@ -599,7 +633,7 @@ class SessionService:
         return json.loads(saved['observation_json'])
 
     def _create(self, plan_version_id, content_hash, key, launch_hash, predecessor, acknowledged_base, skill_share,
-                note_share):
+                note_share, preset_share):
         with self.store.read() as db:
             existing = self._by_key(db, key)
             pv = db.execute('SELECT plan_id FROM plan_versions WHERE id=?', (plan_version_id,)).fetchone()
@@ -620,13 +654,16 @@ class SessionService:
         if version['content'] is None or (predecessor is None and readiness['state'] == 'superseded'):
             raise SessionError('plan_not_ready', details=readiness['blocking_reasons'] or [readiness['state']])
         content = version['content']
+        grant = presets.grant_for(content)
         skill_pins = version.get('generation', {}).get('skill_pins', [])
         note_pins = version.get('generation', {}).get('note_pins', [])
         with self.store.read() as db:
             skills = read_pinned_skills(db, skill_pins)
             notes = self.read_notes(db, note_pins, plan_version_id, content['repositories'])
+            if grant:
+                presets.check_grant(db, plan_version_id, content_hash, grant)
         result, private = self._preflight(content, skill_pins=skill_pins, note_pins=note_pins,
-                                          plan_version_id=plan_version_id)
+                                          plan_version_id=plan_version_id, content_hash=content_hash)
         blocking = result['blocking_reasons']
         if predecessor is not None:
             # A retry repeats the predecessor's pinned intent: its profile VERSION is
@@ -655,7 +692,8 @@ class SessionService:
             current = self.resolve_version(snapshot['profile_version_id'])
             if (current.get('check') or {}).get('image_id') != snapshot.get('image_id'):
                 raise SessionError('execution_profile_changed')
-            if instructions.get('skills', []) != skill_pins or instructions.get('notes', []) != note_pins:
+            if (instructions.get('skills', []) != skill_pins or instructions.get('notes', []) != note_pins
+                    or instructions.get('plugins', []) != ([grant] if grant else [])):
                 raise SessionError('plan_changed')
             instruction_version = instructions.get('version', VERSION_1)
             publication = dict(publication, state='not_started')
@@ -670,6 +708,7 @@ class SessionService:
                            'authorized_by_launch': policy == 'on_success_draft'}
         require_skill_share(skill_pins, snapshot, skill_share)
         require_skill_share(note_pins, snapshot, note_share, kind='note')
+        presets.require_share(plan_version_id, content_hash, grant, snapshot, preset_share)
         if skills or notes:
             check_skill_context({**skill_files(skills), **note_files(notes)}, limits['runner'],
                                 kind='note' if notes else 'skill')
@@ -690,6 +729,8 @@ class SessionService:
             instructions = dict(instructions, skill_share=skill_share)
         if note_pins:
             instructions = dict(instructions, notes=note_pins, note_share=note_share)
+        if grant:
+            instructions = dict(instructions, plugins=[grant], preset_share=preset_share)
         if any(k != write['repository_id'] or v != write['revision'] for k, v in acknowledged_base.items()):
             raise SessionError('validation', details=['acknowledged_base'])
         observation = self._launch_observation(key, launch_hash, write, repo)
@@ -728,9 +769,12 @@ class SessionService:
             generation = _loads(current['generation_json'], {})
             if generation.get('skill_pins', []) != pins or generation.get('note_pins', []) != notes:
                 raise SessionError('plan_changed')
-            if pins or notes:
+            grants = instructions.get('plugins', [])
+            if pins or notes or grants:
                 read_pinned_skills(db, pins)
                 self.read_notes(db, notes, plan_version_id, content['repositories'])
+                if grants:
+                    presets.check_grant(db, plan_version_id, content_hash, grants[0])
                 pinned_version = snapshot['profile_version_id'] if predecessor is not None else None
                 live, _, reasons = self._resolve_profile(snapshot['profile_id'], pinned_version)
                 if reasons:
@@ -742,6 +786,8 @@ class SessionService:
                     raise SessionError('execution_local_only')
                 require_skill_share(pins, live, instructions.get('skill_share'))
                 require_skill_share(notes, live, instructions.get('note_share'), kind='note')
+                if grants:
+                    presets.require_share(plan_version_id, content_hash, grants[0], live, instructions.get('preset_share'))
             if predecessor is not None:
                 if db.execute('SELECT 1 FROM sessions WHERE predecessor_id=?', (predecessor['id'],)).fetchone():
                     raise SessionError('retry_exists')

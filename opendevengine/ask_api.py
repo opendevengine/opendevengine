@@ -67,6 +67,14 @@ class AskAPI:
             if method=='POST':
                 data=fields(body,{'conversation_id','content'},{'content'})
                 return APIResponse(201,self.plans.create(data.get('conversation_id'),data['content']))
+        if path == '/api/customizations/catalog' and method == 'GET':
+            from .execution.presets import catalog
+            query_fields(raw_query, set())
+            return APIResponse(200, {'items': [catalog()]})
+        revoke = re.fullmatch(r'/api/plans/([^/]+)/versions/([^/]+)/preset-grant', path)
+        if revoke and method == 'DELETE':
+            fields(body, set())
+            return APIResponse(200, self.plans.revoke_preset(*map(unquote, revoke.groups())))
         match=re.fullmatch(r'/api/plans/([^/]+)(/(versions|export))?',path)
         if match:
             plan_id=unquote(match[1]);operation=match[3]
@@ -75,7 +83,7 @@ class AskAPI:
                 function=self.plans.export if operation=='export' else self.plans.get
                 return APIResponse(200,function(plan_id,version_id=q.get('version_id')))
             if method=='POST' and operation=='versions':
-                data=fields(body,{'content','parent_version_id'},{'content','parent_version_id'})
+                data=fields(body,{'content','parent_version_id','preset_selection'},{'content','parent_version_id'})
                 return APIResponse(201,self.plans.save_version(plan_id,**data))
             if method=='DELETE' and operation is None:
                 fields(body,set());self.plans.delete(plan_id)

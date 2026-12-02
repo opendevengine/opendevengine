@@ -24,6 +24,8 @@ const READINESS = {
   skill_unavailable: () => "A skill revision on this plan is unavailable or has changed. Make a new plan with available skills.",
   skill_context_limit: () => "The pinned skill revisions exceed the execution profile’s read-only context limits.",
   skill_manual_publication_required: () => "Use Manual draft PR to review changes from a session that uses skills.",
+  preset_unavailable: () => "The pinned repository search preset is unavailable. Review the grant and save a new version.",
+  preset_revoked: () => "Sharing for this plan version’s repository search preset was revoked.",
 };
 const WARNINGS = {
   source_stale: "The repository has changed since it was indexed.",
@@ -56,6 +58,14 @@ export function reviewSessionContextShare({skills, skill_share, notes, note_shar
     approvals[field] = approval;
   }
   return approvals;
+}
+
+export function reviewSessionPresetShare({preset, preset_share, destination}, action) {
+  if (!preset) return undefined;
+  if (!preset_share) throw new Error("Reload the preset-sharing preview.");
+  const disclosure = destination?.disclosure || "The external coding model can receive matching source excerpts.";
+  return window.confirm(`Share search results from ${preset.repository_id}/${preset.subtree} at ${preset.base_sha} and ${action}?\n\n${disclosure}`)
+    ? preset_share : null;
 }
 
 function section(parent, title, className) {

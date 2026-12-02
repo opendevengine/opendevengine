@@ -1,7 +1,7 @@
 import { limitsText } from "./sessions.js";
 import { createComposer } from "./composer.js";
 import { errorWords, renderThread } from "./thread.js";
-import { renderPlanDocument, renderBaseAdvanced, reviewSessionContextShare, skillRevisionLabel } from "./plan-view.js";
+import { renderPlanDocument, renderBaseAdvanced, reviewSessionContextShare, reviewSessionPresetShare, skillRevisionLabel } from "./plan-view.js";
 import { rememberRepositories } from "./repo-source.js";
 import { relativeTime } from "./ui.js";
 import { openSource } from "./code-viewer.js";
@@ -351,6 +351,11 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
             notes: v.readiness.execution?.notes || v.generation?.note_pins,
           }, 'start this session');
           if (approvals === null) return;
+          const presetShare = reviewSessionPresetShare({
+            ...v.readiness.execution, preset: v.readiness.execution?.preset || v.content?.execution_context?.plugins?.[0],
+          }, 'start this session');
+          if (presetShare === null) return;
+          if (presetShare) approvals.preset_share = presetShare;
           if (!launchKeys.has(v.id)) {
             let key; try { key = window.sessionStorage?.getItem(`ask-launch-${v.id}`); } catch {}
             key ||= globalThis.crypto.randomUUID(); launchKeys.set(v.id, key);
@@ -678,9 +683,66 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       for (const pin of pins) list.append(el('li', skillRevisionLabel(pin)));
       executionBox.append(el('h5', heading), list);
     }
+    const preset = execution?.preset || c.execution_context.plugins?.[0];
+    if (preset) {
+      const tool = preset.catalog?.tools?.[0];
+      executionBox.append(el('h5', 'Pinned repository search'),
+        el('p', `${preset.repository_id}/${preset.subtree} @ ${preset.base_sha}`),
+        el('p', `${preset.catalog?.title || preset.catalog_id} · revision ${preset.revision} · SHA-256 ${preset.catalog_digest}`));
+      if (tool) {
+        const limits = tool.limits;
+        executionBox.append(el('p', `${tool.name} · ${limits.files} files · ${limits.file_bytes / 1024} KiB per file · ${limits.scan_bytes / 1024} KiB per scan · ${limits.seconds} s · ${limits.hits} matches · ${limits.result_bytes / 1024} KiB output`));
+      }
+      if (!v.readiness.blocking_reasons.includes('preset_revoked')) {
+        button(executionBox, 'Revoke preset grant', async () => {
+          if (draft || planDraft) throw new Error('Save or discard your edits before revoking the grant.');
+          if (!window.confirm('Revoke repository search for this plan version? Active attempts using the grant will stop.')) return;
+          await request(`/api/plans/${enc(id)}/versions/${enc(v.id)}/preset-grant`, 'DELETE', {});
+          if (token === epoch) await load();
+        });
+      }
+    }
     executionBox.append(consentLine);impl.append(executionBox);
     if(execution?.profile_version_id)request(`/api/execution-profile-versions/${enc(execution.profile_version_id)}`).then(record=>{if(token!==epoch)return;if(record.id!==execution.profile_version_id||!record.config)throw new Error('Pinned profile evidence unavailable.');displayedProfile={id:record.id,image:record.config.image,allow_external_source:record.config.allow_external_source,profile_deleted:record.profile_deleted};profileEvidenceReady=true;consentLine.textContent=`Source consent: ${record.config.allow_external_source===true?'explicitly allowed for this external coding model':'disabled'} · Profile image ${record.config.image || 'unknown'}`;if(planStart){planStart.dataset.evidence='true';planStart.disabled=planDraft||v.readiness.state!=='ready';}},()=>{if(token===epoch)consentLine.textContent='Pinned profile evidence unavailable. Reload before starting.';});
     const edited=structuredClone(c); const readers=[];
+    if (edited.execution_context.plugins?.length) edited.execution_context.plugins = [];
+    let presetSelection;
+    const readRepos = c.repositories.filter(repo => repo.role === 'read' && /^gh:[0-9]+$/.test(repo.repository_id));
+    if (readRepos.length) {
+      const chooser = el('fieldset');
+      chooser.append(el('legend', 'Approved tools for the next version'));
+      const label = el('label', 'Read-only repository search');
+      const usePreset = el('input'); usePreset.type = 'checkbox'; usePreset.checked = Boolean(preset);
+      label.append(usePreset);
+      const repoLabel = el('label', 'Read-only repository');
+      const repo = el('select');
+      for (const item of readRepos) {
+        const option = el('option', nameFor(item.repository_id)); option.value = item.repository_id; repo.append(option);
+      }
+      repo.value = preset?.repository_id || readRepos[0].repository_id;
+      repoLabel.append(repo);
+      const subtreeLabel = el('label', 'Repository-relative directory');
+      const subtree = el('input'); subtree.value = preset?.subtree || '';
+      subtreeLabel.append(subtree);
+      const notice = el('p', 'Loading approved tool catalog…');
+      chooser.append(label, repoLabel, subtreeLabel, notice);
+      chooser.disabled = true;
+      impl.append(chooser);
+      request('/api/customizations/catalog').then(response => {
+        if (token !== epoch) return;
+        const entry = response.items?.find(item => item.id === 'readonly_repository_search');
+        if (!entry) throw new Error('Catalog unavailable.');
+        chooser.disabled = false;
+        notice.textContent = `Reviewed revision ${entry.revision}`;
+        const change = () => {
+          presetSelection = usePreset.checked ? {catalog_id: entry.id, revision: entry.revision,
+            catalog_digest: entry.catalog_digest, repository_id: repo.value, subtree: subtree.value} : null;
+        };
+        usePreset.addEventListener('change', change);
+        repo.addEventListener('change', change);
+        subtree.addEventListener('input', change);
+      }).catch(() => { if (token === epoch) notice.textContent = 'Approved tool catalog unavailable.'; });
+    }
     planEditor=editor; editor.addEventListener('input',markPlanDirty); editor.addEventListener('change',markPlanDirty);
     const profileLabel=el('label','Execution profile for the next immutable version');const profileSelect=el('select');profileSelect.disabled=true;profileLabel.append(profileSelect);impl.append(profileLabel);
     const profileStatus=el('p','Loading execution profiles…');impl.append(profileStatus);
@@ -716,7 +778,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
     }
     editor.append(el('h4','Findings'),el('pre',c.findings.map(f=>f.text).join('\n')));
     let savingPlan=false;
-    button(editor,'Save immutable version',async()=>{readers.forEach(read=>read());savingPlan=true;const controls=editor.querySelectorAll('textarea, input, select');controls.forEach(n=>n.disabled=true);let saved;try{saved=await request(`/api/plans/${enc(id)}/versions`,'POST',{content:edited,parent_version_id:v.id});}finally{savingPlan=false;controls.forEach(n=>n.disabled=false);}if(token!==epoch)return;draft=false;planDraft=false;if(inlineHost){say('Plan version saved.');await load();composerHandle?.focus();}else location.hash=`#/plans/${enc(id)}/${enc(saved.version.id)}`;});
+    button(editor,'Save immutable version',async()=>{readers.forEach(read=>read());savingPlan=true;const controls=editor.querySelectorAll('textarea, input, select');controls.forEach(n=>n.disabled=true);let saved;try{saved=await request(`/api/plans/${enc(id)}/versions`,'POST',{content:edited,parent_version_id:v.id,...(presetSelection===undefined?{}:{preset_selection:presetSelection})});}finally{savingPlan=false;controls.forEach(n=>n.disabled=false);}if(token!==epoch)return;draft=false;planDraft=false;if(inlineHost){say('Plan version saved.');await load();composerHandle?.focus();}else location.hash=`#/plans/${enc(id)}/${enc(saved.version.id)}`;});
     button(editor,'Discard plan edits',()=>{if(savingPlan)throw new Error('Wait for the save request to finish.');if(!window.confirm('Discard unsaved plan edits and reload the saved version?'))return;draft=false;planDraft=false;return load();});
     const exportDisplay=el('section');editor.append(exportDisplay);
     button(editor,'Export this saved version',async()=>{const result=await request(`/api/plans/${enc(id)}/export?version_id=${enc(v.id)}`);if(token!==epoch)return;if(result.content_hash!==v.content_hash || result.plan_version_id!==v.id)throw new Error('Export version/hash mismatch.');exportDisplay.replaceChildren(el('p',`Export ${result.plan_version_id} · ${result.content_hash}`),el('pre',result.markdown));});
@@ -726,12 +788,15 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       const fresh=await request(`/api/plans/${enc(id)}?version_id=${enc(v.id)}`);if(token!==epoch)return;
       if(draft || planDraft)throw new Error('Save edits before starting.');
       if(fresh.version.readiness.state!=='ready'||fresh.version.content_hash!==v.content_hash)throw new Error('Readiness changed; reload the saved version.');
-      const projection = x => x ? {profile_id:x.profile_id,profile_version_id:x.profile_version_id,image_id:x.image_id,cli_version:x.cli_version,destination:x.destination,allow_external_source:x.allow_external_source,limits:x.limits,capabilities:x.capabilities,skill_share:x.skill_share,note_share:x.note_share} : null;
+      const projection = x => x ? {profile_id:x.profile_id,profile_version_id:x.profile_version_id,image_id:x.image_id,cli_version:x.cli_version,destination:x.destination,allow_external_source:x.allow_external_source,limits:x.limits,capabilities:x.capabilities,skill_share:x.skill_share,note_share:x.note_share,preset_share:x.preset_share} : null;
       if(JSON.stringify(projection(fresh.version.readiness.execution))!==JSON.stringify(projection(execution)))throw new Error('Execution settings changed. Reload this saved version to review the exact profile version, image, destination and source consent before starting.');
       if(displayedProfile){const record=await request(`/api/execution-profile-versions/${enc(execution.profile_version_id)}`);if(token!==epoch)return;const now={id:record.id,image:record.config?.image,allow_external_source:record.config?.allow_external_source,profile_deleted:record.profile_deleted};if(JSON.stringify(now)!==JSON.stringify(displayedProfile))throw new Error('Execution source consent changed. Reload and review before starting.');}
       if(draft || planDraft)throw new Error('Save edits before starting.');
       const approvals = reviewSessionContextShare({...execution, skills: skillPins, notes: notePins}, 'start this session');
       if (approvals === null) return;
+      const presetShare = reviewSessionPresetShare({...execution, preset}, 'start this session');
+      if (presetShare === null) return;
+      if (presetShare) approvals.preset_share = presetShare;
       if(!launchKeys.has(v.id)){let key;try{key=window.sessionStorage?.getItem(`ask-launch-${v.id}`);}catch{}key ||= globalThis.crypto.randomUUID();launchKeys.set(v.id,key);try{window.sessionStorage?.setItem(`ask-launch-${v.id}`,key);}catch{}}
       const launch = async (acknowledged_base) => {
         if(token!==epoch)return;

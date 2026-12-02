@@ -1,12 +1,11 @@
 """Session-owned ToolBroker subclass and mode-capturing runner proxy.
 
 ``SessionBroker`` keeps the producer broker's guard, tool, event and checkpoint logic
-unchanged (it calls ``super().call``) and only appends bounded, trusted user updates
-to a result that already succeeded and passed the post-call guard. The Unix endpoint
-dispatches through ``self.call``, so the MCP bridge and the exact seven tool names are
-unchanged. Updates carry user text only; they can never alter grants or scope.
+and appends bounded, trusted user updates to successful base-tool results.
+Preset results preserve their JSON contract and receive a final release check.
 """
 from opendevengine.execution.broker import ToolBroker
+from opendevengine.execution.presets import TOOL_NAME
 
 MAX_ANNOTATION_CHARS = 8000
 
@@ -44,6 +43,12 @@ class SessionBroker(ToolBroker):
     def call(self, name, arguments=None):
         result = super().call(name, arguments)
         if not isinstance(result, dict) or result.get('ok') is not True:
+            return result
+        if name == TOOL_NAME:
+            denial = self._denial()
+            if denial:
+                self._safe_emit('tool_denied', {'tool': name, 'code': denial, 'phase': 'release'})
+                return {'ok': False, 'code': denial, 'text': f'denied: {denial}'}
             return result
         try:
             extra = self._annotate(name)

@@ -21,8 +21,10 @@ from typing import Callable
 
 from .adapter_process import (ProcessContainmentError, ProcessLimitsError, ProcessOutcome,
                               ProcessSpawnError, run_stream)
+from .broker import TOOL_NAMES
+from .presets import TOOL_NAME
 
-TOOLS = ("list_files", "read_file", "search_text", "write_file", "delete_file", "run_command", "ask_user")
+TOOLS = TOOL_NAMES
 SERVER = "opendevengine"
 TRUSTED_TOOLS = frozenset(f"mcp__{SERVER}__{name}" for name in TOOLS)
 # Same rule as execution profiles: a Claude Code model alias or id, never an option or path.
@@ -267,7 +269,7 @@ class ClaudeAdapter:
         external_source_consent: bool = False, stop_event=None, on_started=None,
         timeout_seconds: float = 180, max_turns: int = 12,
         max_budget_usd: float = 1.0, max_output_bytes: int = 524288, model: str | None = None,
-        api_key: str | None = None,
+        api_key: str | None = None, expected_tools: frozenset | None = None,
     ) -> dict:
         """Run one attempt, revoking its required shared Event on every exit.
 
@@ -293,6 +295,7 @@ class ClaudeAdapter:
                 external_source_consent=external_source_consent, stop_event=stop_event,
                 on_started=on_started, timeout_seconds=timeout_seconds, max_turns=max_turns,
                 max_budget_usd=max_budget_usd, max_output_bytes=max_output_bytes, model=model, api_key=api_key,
+                expected_tools=expected_tools,
             )
         except ProcessContainmentError:
             # Any process this attempt started (metadata query or agent) may still
@@ -310,9 +313,16 @@ class ClaudeAdapter:
         external_source_consent: bool = False, stop_event=None, on_started=None,
         timeout_seconds: float = 180, max_turns: int = 12,
         max_budget_usd: float = 1.0, max_output_bytes: int = 524288, model: str | None = None,
-        api_key: str | None = None,
+        api_key: str | None = None, expected_tools: frozenset | None = None,
     ) -> dict:
         """Internal single attempt; public run owns the whole-lifecycle stop guard."""
+        base = frozenset(TOOLS)
+        if expected_tools is not None and (type(expected_tools) is not frozenset
+                or expected_tools not in (base, base | {TOOL_NAME})
+                or (synthetic and expected_tools != base)):
+            raise AdapterError("unexpected_tool_inventory")
+        trusted_tools = TRUSTED_TOOLS if expected_tools is None else frozenset(
+            f"mcp__{SERVER}__{name}" for name in expected_tools)
         if auth_mode not in ("cli_login", "api_key") or (auth_mode == "api_key") != (api_key is not None) or (
                 api_key is not None and (not isinstance(api_key, str) or not api_key.strip() or len(api_key) > 512
                                          or any(ord(c) < 33 or ord(c) == 127 for c in api_key))):
@@ -389,14 +399,14 @@ class ClaudeAdapter:
                     raise AdapterError("unexpected_customization")
                 if (initialized or not isinstance(inventory, list) or
                     any(not isinstance(name, str) for name in inventory) or
-                    len(inventory) != len(TRUSTED_TOOLS) or set(inventory) != TRUSTED_TOOLS or
+                    len(inventory) != len(trusted_tools) or set(inventory) != trusted_tools or
                     not isinstance(servers, list) or len(servers) != 1 or
                     not isinstance(servers[0], dict) or servers[0].get("name") != SERVER or
                     servers[0].get("status") != "connected"):
                     raise AdapterError("unexpected_tool_inventory")
                 initialized = True
                 on_inventory_verified()
-                emit("adapter_ready", {"tools": sorted(TRUSTED_TOOLS), "model": _summary(event.get("model"))})
+                emit("adapter_ready", {"tools": sorted(trusted_tools), "model": _summary(event.get("model"))})
             elif kind in ("assistant", "result") and not initialized:
                 raise AdapterError("missing_initialization")
             elif kind == "assistant":
@@ -415,7 +425,7 @@ class ClaudeAdapter:
                         emit("assistant_summary", {"text": _summary(block.get("text"))})
                     elif block.get("type") == "tool_use":
                         name = block.get("name")
-                        if not isinstance(name, str) or name not in TRUSTED_TOOLS:
+                        if not isinstance(name, str) or name not in trusted_tools:
                             raise AdapterError("unexpected_tool_inventory")
                         # Never persist model tool inputs, hidden reasoning or raw results.
                         emit("tool_requested", {"name": name})
@@ -460,7 +470,7 @@ class ClaudeAdapter:
                         "syncClaudeAiSkills": False, "syncClaudeAiPlugins": False, "enabledPlugins": disabled_plugins,
                     }), "--no-session-persistence", "--no-chrome",
                     "--permission-mode", "dontAsk", "--permission-prompts", "none",
-                    "--allowedTools", ",".join(sorted(TRUSTED_TOOLS)),
+                    "--allowedTools", ",".join(sorted(trusted_tools)),
                     "--max-turns", str(max_turns), "--max-budget-usd", str(max_budget_usd)]
             if model is not None:
                 argv += ["--model", model]

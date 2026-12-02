@@ -272,6 +272,12 @@ class FakeRunner:
             return {'exit_code': 127, 'stdout': '', 'stderr': 'sh: command not found', 'timed_out': False, 'truncated': False}
         return handler(container['files'])
 
+    def search_readonly_context(self, handle, paths, query, seconds):
+        context = self._c(handle)['context']
+        return [(path, number, line) for path in paths
+                for number, line in enumerate(context[path.removeprefix('/context/')].decode().split('\n'), 1)
+                if query in line], False
+
     def snapshot(self, handle, *, include_modes=False):
         if self.world.snapshot_fails:
             raise RunnerError('snapshot_failed')
@@ -321,12 +327,12 @@ class ScriptedAgent:
 
     def run(self, endpoint, prompt, *, auth_mode, on_inventory_verified, emit, synthetic=False, local_only=True,
             external_source_consent=False, stop_event=None, on_started=None, timeout_seconds=180, max_turns=12,
-            max_budget_usd=1.0, max_output_bytes=524288, model=None, api_key=None):
+            max_budget_usd=1.0, max_output_bytes=524288, model=None, api_key=None, expected_tools=None):
         world = self.world
         world.runs.append({'prompt': prompt, 'auth_mode': auth_mode, 'api_key': api_key, 'synthetic': synthetic, 'local_only': local_only,
                            'consent': external_source_consent, 'timeout_seconds': timeout_seconds,
                            'max_turns': max_turns, 'max_budget_usd': max_budget_usd, 'stop_event': stop_event,
-                           'model': model})
+                           'model': model, 'expected_tools': expected_tools})
         if stop_event is None or stop_event.is_set():
             raise AssertionError('a fresh unset stop Event is required')
         child = subprocess.Popen(['/bin/sleep', '300'], start_new_session=True)

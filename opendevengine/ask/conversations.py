@@ -467,7 +467,11 @@ class ConversationService:
             skills,notes=self._load_context(db,routing_metadata,run)
         if any(not eligible(self.index,repo) for repo in scope):
             raise ScopeUnavailable()
-        base=self.plans.validate(json.loads(parent['content_json']),run['conversation_id'])
+        # Preset pins are server-owned. The model edits the plan prose and
+        # the insertion path independently rechecks inheritance.
+        base_content = json.loads(parent['content_json'])
+        base_content['execution_context']['plugins'] = []
+        base=self.plans.validate(base_content,run['conversation_id'])
         system=(
             'Revise the pinned saved implementation plan according to the latest user request. '
             'Return only JSON with one key edits (a nonempty array). Each edit has section, op, '

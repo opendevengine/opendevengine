@@ -1,4 +1,4 @@
-import { renderBaseAdvanced, reviewSessionContextShare, skillRevisionLabel } from './plan-view.js';
+import { renderBaseAdvanced, reviewSessionContextShare, reviewSessionPresetShare, skillRevisionLabel } from './plan-view.js';
 // Durable session views consume safe public projections. Source is always text.
 import { badge, relativeTime, renderMarkdown } from './ui.js';
 import { readRepositoryPages } from './repo-source.js';
@@ -24,6 +24,9 @@ const ERROR_TEXT = {
   note_scope_changed: 'A pinned memory note is outside the current conversation or repository scope.',
   skill_share_required: 'Review and approve sharing the pinned skill revisions with this coding profile.',
   skill_unavailable: 'A pinned skill revision is unavailable or has changed.',
+  preset_share_required: 'Approve sharing results from the pinned repository search with this coding profile.',
+  preset_unavailable: 'The pinned repository search preset is unavailable.',
+  preset_revoked: 'The repository search grant was revoked.',
 };
 const errorText = code => ERROR_TEXT[code] || human(code);
 const scalar = value => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : 'unknown';
@@ -1083,6 +1086,12 @@ export function createSessionPanel({host, request = executionRequest, onAvailabl
   const retryAction = (b, acknowledged_base, approval) => mutate(b, async t => {
     const approvals = approval ?? reviewSessionContextShare({...current.instructions, destination: current.execution?.destination}, 'retry this session');
     if (approvals === null) return;
+    if (!approval) {
+      const presetShare = reviewSessionPresetShare({...current.instructions,
+        preset: current.instructions?.plugins?.[0], destination: current.execution?.destination}, 'retry this session');
+      if (presetShare === null) return;
+      if (presetShare) approvals.preset_share = presetShare;
+    }
     const openedID = currentID; retryKey ||= globalThis.crypto.randomUUID(); storage.set(`session-retry-${currentID}`, retryKey);
     try { const answer = await request(`/api/sessions/${enc(currentID)}/retry`, 'POST', {idempotency_key:retryKey, ...(acknowledged_base ? {acknowledged_base} : {}), ...approvals}); if (!live(t)) return; if (!answer.session_id) throw new Error('Retry outcome unknown; retry the same request.'); location.hash = `#/sessions/${enc(answer.session_id)}`; }
     catch(e) {
