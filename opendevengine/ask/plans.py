@@ -223,7 +223,8 @@ class PlanService:
         c=version['content']; reasons=[]; warnings=[]; freshness={}; execution=None
         if c is None:
             return dict(state='draft',blocking_reasons=['deleted'],warnings=[],source_freshness={})
-        if version['generation'].get('note_pins'):
+        notes=version['generation'].get('note_pins',[])
+        if notes and self.execution_preflight is None:
             reasons.append('note_plan_ask_only')
         pins=version['generation'].get('skill_pins',[])
         if pins and self.execution_preflight is None:
@@ -268,7 +269,9 @@ class PlanService:
             reasons.append('execution_not_configured')
         elif self.execution_preflight:
             try:
-                options = {'skill_pins': pins} if pins else {}
+                options={'skill_pins':pins} if pins else {}
+                if notes:
+                    options.update(note_pins=notes,plan_version_id=version['id'])
                 if c['execution_context']['plugins']:
                     options.update(plan_version_id=version['id'], content_hash=version['content_hash'])
                 check=self.execution_preflight(c,**options)
@@ -276,6 +279,8 @@ class PlanService:
                 execution=check.get('execution') if isinstance(check.get('execution'),dict) else None
                 if pins and not check['blocking_reasons'] and not (execution or {}).get('skill_share'):
                     reasons.append('skill_plan_ask_only')
+                if notes and not check['blocking_reasons'] and not (execution or {}).get('note_share'):
+                    reasons.append('note_plan_ask_only')
             except Exception:
                 reasons.append('execution_preflight_failed')
         return dict(state='superseded' if version['id']!=plan['latest_version_id'] else 'needs_input' if reasons else 'ready',blocking_reasons=sorted(set(reasons)),warnings=sorted(set(warnings)),source_freshness=freshness,execution=execution)

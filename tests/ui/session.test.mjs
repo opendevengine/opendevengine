@@ -97,6 +97,36 @@ test('retry asks again before sharing the original skill revisions with the pinn
  assert.equal(b.window.location.hash,'#/sessions/next');ui.close();
 });
 
+test('retry requires separate confirmation when the attempt used skills and memory notes', async () => {
+ const pin = (kind) => ({id: `${kind}_example`, revision: 2, digest: 'a'.repeat(64)});
+ const approval = (digit) => ({profile_version_id: 'ev', destination: 'claude_code:cli_login', pins_sha256: digit.repeat(64)});
+ const finished = session('s', {state: 'cancelled', runner: {containment: 'confirmed'}, instructions: {
+   skills: [pin('skill')], skill_share: approval('b'), notes: [pin('note')], note_share: approval('c'),
+ }});
+ const submitted = [], confirmations = [];
+ const b = setup((method, url, options) => {
+   if (method === 'POST' && url.endsWith('/retry')) {
+     submitted.push(JSON.parse(options.body));
+     return {session_id: 'next', state: 'queued'};
+   }
+   if (url === '/api/sessions/s') return finished;
+   return basic(method, url);
+ });
+ b.window.confirm = (message) => { confirmations.push(message); return confirmations.length !== 2; };
+ const ui = createSessionPanel({host: b.document.getElementById('sessions-content'), request: requestFor(b), pollMs: 1e6});
+ ui.open(); await settle();
+ const retry = () => button(ui.panel, 'Retry as a new attempt');
+ retry().click(); await settle();
+ assert.equal(submitted.length, 0);
+ assert.match(confirmations[0], /skill_example · revision 2/);
+ assert.match(confirmations[1], /note_example · revision 2/);
+ retry().click(); await settle();
+ assert.equal(submitted.length, 1);
+ assert.deepEqual(submitted[0].skill_share, approval('b'));
+ assert.deepEqual(submitted[0].note_share, approval('c'));
+ ui.close();
+});
+
 test('session list URLs paginate and deduplicate; unavailable checks stay distinct from failure',async()=>{
  const b=setup((m,u)=>u.includes('/api/sessions?')?{items:[session('s'),session('s')],next_cursor:u.includes('cursor=')?null:'next'}:basic(m,u),'#/sessions');const ui=createSessionPanel({host:b.document.getElementById('sessions-content'),request:requestFor(b),pollMs:1e6});ui.open();await settle();button(ui.panel,'More sessions').click();await settle();assert.equal(ui.panel.querySelectorAll('a[href="#/sessions/s"]').length,1);assert.equal(button(ui.panel,'More sessions').hidden,true);ui.close();
 });

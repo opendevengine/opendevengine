@@ -449,3 +449,31 @@ test("conversation Start launches once, retries a lost response with the same ke
   assert.ok(posts[0].idempotency_key);
   assert.equal(b.window.location.hash, '#/sessions/session-created');
 });
+
+test('conversation Start requires approval for the plan’s pinned memory notes', async () => {
+  const c = {id: 'c', repository_ids: [], messages: [], runs: [], plans: [{id: 'p', latest_version_id: 'v'}]};
+  const note = {id: 'note_example', revision: 2, digest: 'a'.repeat(64), title: 'Review reminder'};
+  const approval = {profile_version_id: 'ev', destination: 'claude_code:api_key', pins_sha256: 'b'.repeat(64)};
+  const execution = {notes: [note], note_share: approval, destination: {disclosure: 'Shares source with the coding model.'}};
+  const version = {id: 'v', content_hash: 'saved-hash', version: 1, content: {steps: []},
+    readiness: {state: 'ready', execution}};
+  const posts = [], confirmations = [];
+  const b = await boot((method, url, options) => {
+    if (url === '/api/conversations') return {items: [c]};
+    if (url === '/api/conversations/c') return c;
+    if (url.startsWith('/api/plans/p')) return {version};
+    if (method === 'POST' && url === '/api/sessions') {
+      posts.push(JSON.parse(options.body));
+      return {session_id: 'created'};
+    }
+    return {status: 404, body: {code: 'not_found'}};
+  }, {hash: '#/ask/c'});
+  b.window.confirm = (message) => { confirmations.push(message); return confirmations.length === 2; };
+  b.button('Start session').click(); await settle();
+  assert.equal(posts.length, 0);
+  assert.match(confirmations[0], /Review reminder · revision 2/);
+  b.button('Start session').click(); await settle();
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].note_share, approval);
+  assert.equal(b.window.location.hash, '#/sessions/created');
+});

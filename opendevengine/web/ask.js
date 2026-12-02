@@ -1,7 +1,7 @@
 import { limitsText } from "./sessions.js";
 import { createComposer } from "./composer.js";
 import { errorWords, renderThread } from "./thread.js";
-import { renderPlanDocument, renderBaseAdvanced, reviewSessionPresetShare, reviewSessionSkillShare, skillRevisionLabel } from "./plan-view.js";
+import { renderPlanDocument, renderBaseAdvanced, reviewSessionContextShare, reviewSessionPresetShare, skillRevisionLabel } from "./plan-view.js";
 import { rememberRepositories } from "./repo-source.js";
 import { relativeTime } from "./ui.js";
 import { openSource } from "./code-viewer.js";
@@ -346,14 +346,16 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           if (v.readiness?.state !== 'ready') throw new Error('Readiness changed. Open the plan and review what needs fixing.');
           if (p.latest && (v.id !== p.latest || (fresh.latest_version_id && fresh.latest_version_id!==v.id))) throw new Error('Plan version changed. Reload the conversation before starting.');
           if (!v.id || !v.content_hash) throw new Error('Plan details unavailable. Open the saved plan and try again.');
-          const skillShare = reviewSessionSkillShare({
+          const approvals = reviewSessionContextShare({
             ...v.readiness.execution, skills: v.readiness.execution?.skills || v.generation?.skill_pins,
+            notes: v.readiness.execution?.notes || v.generation?.note_pins,
           }, 'start this session');
-          if (skillShare === null) return;
+          if (approvals === null) return;
           const presetShare = reviewSessionPresetShare({
             ...v.readiness.execution, preset: v.readiness.execution?.preset || v.content?.execution_context?.plugins?.[0],
           }, 'start this session');
           if (presetShare === null) return;
+          if (presetShare) approvals.preset_share = presetShare;
           if (!launchKeys.has(v.id)) {
             let key; try { key = window.sessionStorage?.getItem(`ask-launch-${v.id}`); } catch {}
             key ||= globalThis.crypto.randomUUID(); launchKeys.set(v.id, key);
@@ -362,7 +364,7 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
           const launch = async (acknowledged_base) => {
             if (token !== epoch) return;
             if (inlineEditing || draft || planDraft || pending || activeRuns().length) throw new Error('Save edits before starting.');
-            const result = await request('/api/sessions', 'POST', {plan_version_id:v.id, content_hash:v.content_hash, idempotency_key:launchKeys.get(v.id), ...(acknowledged_base ? {acknowledged_base} : {}), ...(skillShare ? {skill_share: skillShare} : {}), ...(presetShare ? {preset_share: presetShare} : {})});
+            const result = await request('/api/sessions', 'POST', {plan_version_id:v.id, content_hash:v.content_hash, idempotency_key:launchKeys.get(v.id), ...(acknowledged_base ? {acknowledged_base} : {}), ...approvals});
             if (!result.session_id) throw new Error('Session outcome unknown. Retry Start session to reconcile.');
             launchKeys.delete(v.id); try { window.sessionStorage?.removeItem(`ask-launch-${v.id}`); } catch {}
             if (token !== epoch) return;
@@ -674,10 +676,12 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       executionBox.append(el('p',`Profile ${execution.profile_id || 'unknown'} · Immutable version ${execution.profile_version_id || 'unknown'}`),el('p',`Image ${execution.image_id || 'unknown'} · CLI ${execution.cli_version || 'unknown'} · Destination ${destinationText(execution.destination)}`),el('p',limitsText(execution.limits)),el('p',`Verified capabilities: ${Object.entries(execution.capabilities || {}).filter(([,value])=>value===true).map(([key])=>key.replaceAll('_',' ')).join(', ') || 'none reported'}`));
     }else executionBox.append(el('p','Execution preflight is unavailable. Review server readiness below; configure and test an execution profile in Settings.'));
     const skillPins = execution?.skills || v.generation?.skill_pins || [];
-    if (skillPins.length) {
+    const notePins = execution?.notes || v.generation?.note_pins || [];
+    for (const [pins, heading] of [[skillPins, 'Pinned skills'], [notePins, 'Pinned memory notes']]) {
+      if (!pins.length) continue;
       const list = el('ul');
-      for (const pin of skillPins) list.append(el('li', skillRevisionLabel(pin)));
-      executionBox.append(el('h5', 'Pinned skills'), list);
+      for (const pin of pins) list.append(el('li', skillRevisionLabel(pin)));
+      executionBox.append(el('h5', heading), list);
     }
     const preset = execution?.preset || c.execution_context.plugins?.[0];
     if (preset) {
@@ -784,19 +788,20 @@ export async function createAskPanel({host, request = http, onMount = () => {}, 
       const fresh=await request(`/api/plans/${enc(id)}?version_id=${enc(v.id)}`);if(token!==epoch)return;
       if(draft || planDraft)throw new Error('Save edits before starting.');
       if(fresh.version.readiness.state!=='ready'||fresh.version.content_hash!==v.content_hash)throw new Error('Readiness changed; reload the saved version.');
-      const projection = x => x ? {profile_id:x.profile_id,profile_version_id:x.profile_version_id,image_id:x.image_id,cli_version:x.cli_version,destination:x.destination,allow_external_source:x.allow_external_source,limits:x.limits,capabilities:x.capabilities,skill_share:x.skill_share,preset_share:x.preset_share} : null;
+      const projection = x => x ? {profile_id:x.profile_id,profile_version_id:x.profile_version_id,image_id:x.image_id,cli_version:x.cli_version,destination:x.destination,allow_external_source:x.allow_external_source,limits:x.limits,capabilities:x.capabilities,skill_share:x.skill_share,note_share:x.note_share,preset_share:x.preset_share} : null;
       if(JSON.stringify(projection(fresh.version.readiness.execution))!==JSON.stringify(projection(execution)))throw new Error('Execution settings changed. Reload this saved version to review the exact profile version, image, destination and source consent before starting.');
       if(displayedProfile){const record=await request(`/api/execution-profile-versions/${enc(execution.profile_version_id)}`);if(token!==epoch)return;const now={id:record.id,image:record.config?.image,allow_external_source:record.config?.allow_external_source,profile_deleted:record.profile_deleted};if(JSON.stringify(now)!==JSON.stringify(displayedProfile))throw new Error('Execution source consent changed. Reload and review before starting.');}
       if(draft || planDraft)throw new Error('Save edits before starting.');
-      const skillShare = reviewSessionSkillShare({...execution, skills: skillPins}, 'start this session');
-      if (skillShare === null) return;
+      const approvals = reviewSessionContextShare({...execution, skills: skillPins, notes: notePins}, 'start this session');
+      if (approvals === null) return;
       const presetShare = reviewSessionPresetShare({...execution, preset}, 'start this session');
       if (presetShare === null) return;
+      if (presetShare) approvals.preset_share = presetShare;
       if(!launchKeys.has(v.id)){let key;try{key=window.sessionStorage?.getItem(`ask-launch-${v.id}`);}catch{}key ||= globalThis.crypto.randomUUID();launchKeys.set(v.id,key);try{window.sessionStorage?.setItem(`ask-launch-${v.id}`,key);}catch{}}
       const launch = async (acknowledged_base) => {
         if(token!==epoch)return;
         if(draft || planDraft)throw new Error('Save edits before starting.');
-        const result=await request('/api/sessions','POST',{plan_version_id:v.id,content_hash:v.content_hash,idempotency_key:launchKeys.get(v.id),...(acknowledged_base ? {acknowledged_base} : {}),...(skillShare ? {skill_share: skillShare} : {}),...(presetShare ? {preset_share: presetShare} : {})});
+        const result=await request('/api/sessions','POST',{plan_version_id:v.id,content_hash:v.content_hash,idempotency_key:launchKeys.get(v.id),...(acknowledged_base ? {acknowledged_base} : {}),...approvals});
         if(token!==epoch)return;if(!result.session_id)throw new Error('Session outcome unknown. Retry Start with the same saved version to reconcile.');location.hash=`#/sessions/${enc(result.session_id)}`;
       };
       try { await launch(); } catch(e){if(e.code==='base_advanced'){
