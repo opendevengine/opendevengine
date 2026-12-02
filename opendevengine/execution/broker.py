@@ -24,7 +24,10 @@ import struct
 import sys
 import tempfile
 import threading
+from copy import deepcopy
+from types import MappingProxyType
 
+from . import presets
 from .runner import RunnerError, validate_relative_path
 
 __all__ = ['ToolBroker', 'DENIAL_CODES', 'TOOL_NAMES', 'MAX_LINE_BYTES']
@@ -107,13 +110,20 @@ def _peer_uid(conn):
 
 class ToolBroker:
     def __init__(self, runner, handle, *, guard, emit, checkpoint=None, ask_user=None,
-                 excluded_paths=()):
+                 excluded_paths=(), preset_handler=None):
         if not callable(guard) or not callable(emit):
             raise TypeError('guard and emit must be callable')
         self._runner, self._handle = runner, handle
         self._guard, self._emit = guard, emit
         self._checkpoint, self._ask_user = checkpoint, ask_user
         self._excluded = tuple(str(p) for p in excluded_paths)
+        registry = {name: (*TOOL_SPECS[name], getattr(self, '_tool_' + name)) for name in TOOL_NAMES}
+        if preset_handler is not None:
+            if not callable(preset_handler) or presets.TOOL_NAME in registry:
+                raise ValueError('Invalid or duplicate preset handler.')
+            tool = presets.catalog()['tools'][0]
+            registry[presets.TOOL_NAME] = (tool['description'], tool['inputSchema'], True, preset_handler)
+        self._registry = MappingProxyType(registry)
         self._call_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._closed = False
@@ -160,18 +170,20 @@ class ToolBroker:
     # -------------------------------------------------------------- tools
     def tools(self) -> list[dict]:
         out = []
-        for name in TOOL_NAMES:
-            description, schema, read_only = TOOL_SPECS[name]
+        for name, (description, schema, read_only, _) in self._registry.items():
             annotations = {'readOnlyHint': read_only, 'openWorldHint': False}
             if name == 'delete_file':
                 annotations['destructiveHint'] = True
-            out.append({'name': name, 'description': description, 'inputSchema': schema,
+            out.append({'name': name, 'description': description, 'inputSchema': deepcopy(schema),
                         'annotations': annotations})
         return out
 
-    @staticmethod
-    def _check_args(name, args):
-        _, schema, _ = TOOL_SPECS[name]
+    @property
+    def tool_names(self):
+        return frozenset(self._registry)
+
+    def _check_args(self, name, args):
+        _, schema, _, _ = self._registry[name]
         if not isinstance(args, dict):
             raise _ToolFailure('invalid_arguments', 'arguments must be an object')
         props = schema['properties']
@@ -195,7 +207,7 @@ class ToolBroker:
 
     def call(self, name, arguments=None) -> dict:
         """Run one tool. Returns {'ok', 'text', 'code'}; never raises for tool errors."""
-        if not isinstance(name, str) or name not in TOOL_SPECS:
+        if not isinstance(name, str) or name not in self._registry:
             return {'ok': False, 'code': 'unknown_tool', 'text': 'unknown tool'}
         arguments = {} if arguments is None else arguments
         with self._call_lock:
@@ -212,7 +224,7 @@ class ToolBroker:
             if not self._safe_emit('tool_started', {'tool': name, **self._arg_summary(name, arguments)}):
                 return {'ok': False, 'code': 'event_unavailable', 'text': 'event persistence failed; tool not started'}
             try:
-                text, summary = getattr(self, '_tool_' + name)(arguments)
+                text, summary = self._registry[name][3](arguments)
                 ok, code = True, None
             except _ToolFailure as exc:
                 ok, code, text, summary = False, exc.code, exc.message, {}

@@ -69,7 +69,15 @@ MIGRATIONS += (Migration(17, "customization_library", (
         PRIMARY KEY (item_id, revision)
     )""",
 )),)
-MIGRATIONS += (Migration(18, "scoped_memory_notes", (
+MIGRATIONS += (Migration(18, "preset_revocations", (
+    """CREATE TABLE preset_revocations (
+        plan_version_id TEXT NOT NULL REFERENCES plan_versions(id),
+        grant_digest TEXT NOT NULL,
+        revoked_at INTEGER NOT NULL,
+        PRIMARY KEY (plan_version_id, grant_digest)
+    )""",
+)),)
+MIGRATIONS += (Migration(19, "scoped_memory_notes", (
     """CREATE TABLE customization_note_scopes (
         item_id TEXT PRIMARY KEY REFERENCES customization_items(id) ON DELETE CASCADE,
         scope_kind TEXT NOT NULL CHECK (scope_kind IN ('conversation', 'repository')),

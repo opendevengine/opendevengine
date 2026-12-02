@@ -142,6 +142,35 @@ test('starting a saved skill plan submits the exact approval only after confirma
  assert.equal(b.window.location.hash,'#/sessions/skill-session');
 });
 
+test('advanced plan editor enables only a catalog preset for a read-only repository',async()=>{
+ const content={goal:'Goal',user_request:'Request',repositories:[{repository_id:'gh:1',role:'write',revision:'a',snapshot_id:'s1'},
+  {repository_id:'gh:2',role:'read',revision:'b',snapshot_id:'s2'}],citations:[],findings:[],requirements:[],steps:[],
+  validation:[],risks:[],assumptions:[],open_questions:[],execution_context:{plugins:[],base_choices:{}},publication:{policy:'manual_draft'}};
+ const p={id:'p',title:'Plan',latest_version_id:'v',version:{id:'v',version:1,content_hash:'hash',content,
+  readiness:{state:'needs_input',blocking_reasons:[],warnings:[],source_freshness:{}}}};
+ const catalog={id:'readonly_repository_search',revision:1,catalog_digest:'a'.repeat(64)};
+ const calls=[];const b=createBrowser(html,{hash:'#/plans/p/v',respond:(method,url,options)=>{
+  if(url==='/api/conversations')return {items:[]};
+  if(url==='/api/customizations/catalog')return {items:[catalog]};
+  if(method==='POST'&&url==='/api/plans/p/versions'){calls.push(JSON.parse(options.body));return p;}
+  if(url.startsWith('/api/plans/p'))return p;
+  return {status:404,body:{}};
+ }});
+ install(b);const ui=await createAskPanel({host:b.document.getElementById('view-ask')});await settle();
+ const field=label=>ui.panel.querySelectorAll('label').find(node=>node.textContent.startsWith(label));
+ const checkbox=field('Read-only repository search').querySelector('input');
+ assert.equal(checkbox.checked,false);
+ const repo=ui.panel.querySelectorAll('label').find(node=>node.textContent.startsWith('Read-only repository')
+  && node.querySelector('select')).querySelector('select');
+ assert.deepEqual(repo.querySelectorAll('option').map(option=>option.value),['gh:2']);
+ checkbox.click();input(field('Repository-relative directory').querySelector('input'),'shared');
+ ui.panel.querySelectorAll('button').find(node=>node.textContent==='Save immutable version').click();await settle();
+ assert.equal(calls.length,1);
+ assert.deepEqual(calls[0].content.execution_context.plugins,[]);
+ assert.deepEqual(calls[0].preset_selection,{catalog_id:catalog.id,revision:1,catalog_digest:catalog.catalog_digest,
+  repository_id:'gh:2',subtree:'shared'});
+});
+
 test('any visible plan edit blocks Start until saved or explicitly discarded',async()=>{
  const content={goal:'Goal',user_request:'Request',repositories:[],citations:[],findings:[],requirements:['R'],steps:[{title:'Old step',description:'D',paths:[],citation_ids:[]}],validation:[],risks:[],assumptions:[],open_questions:[],execution_context:{execution_profile_id:null,base_choices:{}},publication:{policy:'manual_draft'}};
  const p={id:'p',title:'Plan',latest_version_id:'v',version:{id:'v',version:1,content_hash:'hash',content,readiness:{state:'ready',blocking_reasons:[],warnings:[],source_freshness:{}}}};
