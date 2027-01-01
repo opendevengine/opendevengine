@@ -32,9 +32,9 @@ Security = "https://github.com/opendevengine/opendevengine/security/policy"
 
 [project.optional-dependencies]
 credentials = ["keyring>=25.6,<26"]
-github = ["cryptography>=46,<51"]
+github = ["cryptography>=46,<52"]
 vectors = ["sqlite-vec>=0.1.9,<0.2", "apsw>=3.46,<4"]
-full = ["keyring>=25.6,<26", "cryptography>=46,<51", "sqlite-vec>=0.1.9,<0.2", "apsw>=3.46,<4"]
+full = ["keyring>=25.6,<26", "cryptography>=46,<52", "sqlite-vec>=0.1.9,<0.2", "apsw>=3.46,<4"]
 
 [project.scripts]
 opendevengine = "opendevengine.__main__:main"
